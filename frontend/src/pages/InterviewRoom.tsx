@@ -622,8 +622,8 @@ const InterviewRoom = () => {
 
   return (
     <LiveKitRoom
-      video={true}
-      audio={true}
+      video={false}
+      audio={false}
       token={token}
       serverUrl={livekitUrl}
       onDisconnected={() => {
