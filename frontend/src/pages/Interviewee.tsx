@@ -13,8 +13,8 @@ import { Track } from "livekit-client";
 import "@livekit/components-styles";
 import { io, Socket } from "socket.io-client";
 import { BACKEND_URL } from "../config";
-import "../style/InterviewRoom.css";
 import "../style/Interviewee.css";
+import "../style/InterviewRoom.css";
 import AudioCapture from "../audio/AudioCapture";
 import { Mic, MicOff, Video, VideoOff, Monitor, MessageSquare, PhoneOff, Users, Copy, Check, HelpCircle } from "lucide-react";
 
@@ -146,65 +146,63 @@ const IntervieweeLayout = ({ roomName, name }: { roomName: string; name: string 
         </div>
       </header>
 
-      <main className="interviewee-main" style={{ display: "flex", flexDirection: "column", padding: "16px", flex: 1, minHeight: 0, position: "relative" }}>
-        <div className="interviewee-stage" style={{ flex: 1, position: "relative", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 0 }}>
-          {screenShareTracks.length > 0 ? (
-            <div className="screen-share-stage" style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", gap: "12px", minHeight: 0 }}>
-              {/* Active Screen Share Tile */}
-              <div className="screen-tile-container" style={{ flex: 1, width: "100%", borderRadius: "12px", overflow: "hidden", background: "#1e293b", position: "relative", minHeight: 0 }}>
-                {screenShareTracks.map((screenTrack: any) => (
-                  <div key={screenTrack.participant.identity + "_screen"} style={{ width: "100%", height: "100%", position: "relative" }}>
-                    <ParticipantTile trackRef={screenTrack} />
-                    <span className="participant-label">
-                      {screenTrack.participant.isLocal
-                        ? "Your Screen (Sharing)"
-                        : `${screenTrack.participant.name || screenTrack.participant.identity}'s Screen`}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {/* Interviewers Row below screen share */}
-              {interviewerTracks.length > 0 && (
-                <div className="interviewer-subrow" style={{ height: "100px", display: "flex", gap: "8px", justifyContent: "center", flexShrink: 0 }}>
-                  {interviewerTracks.map((t: any) => (
-                    <div key={t.participant.identity} style={{ width: "140px", height: "100%", borderRadius: "8px", overflow: "hidden", background: "#1e293b", position: "relative" }}>
-                      <ParticipantTile trackRef={t} />
-                      <span className="participant-label">
-                        {t.participant.name || t.participant.identity}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : interviewerTracks.length === 0 ? (
-            <div className="waiting-container" style={{ textAlign: "center" }}>
-              <p className="waiting-text" style={{ fontSize: "20px", color: "#94a3b8" }}>
-                Waiting for interviewers to join...
-              </p>
-            </div>
-          ) : (
-            <div className="interviewer-grid">
-              {interviewerTracks.map((t: any) => (
-                <div key={t.participant.identity} className="interviewee-tile">
-                  <ParticipantTile trackRef={t} />
+      <main className="interviewee-main">
+        {screenShareTracks.length > 0 ? (
+          <div className="screen-share-stage">
+            {/* Active Screen Share Tile */}
+            <div className="screen-tile-container">
+              {screenShareTracks.map((screenTrack: any) => (
+                <div key={screenTrack.participant.identity + "_screen"} className="screen-share-tile">
+                  <ParticipantTile trackRef={screenTrack} />
                   <span className="participant-label">
-                    {t.participant.name || t.participant.identity}
+                    {screenTrack.participant.isLocal
+                      ? "Your Screen (Sharing)"
+                      : `${screenTrack.participant.name || screenTrack.participant.identity}'s Screen`}
                   </span>
                 </div>
               ))}
             </div>
-          )}
 
-          <div className="pip-tile">
-            {localTrack && (
-              <>
-                <ParticipantTile trackRef={localTrack} />
-                <span className="participant-label">You</span>
-              </>
+            {/* Interviewers Row below screen share */}
+            {interviewerTracks.length > 0 && (
+              <div className="interviewer-subrow">
+                {interviewerTracks.map((t: any) => (
+                  <div key={t.participant.identity} className="interviewer-subrow-tile">
+                    <ParticipantTile trackRef={t} />
+                    <span className="participant-label">
+                      {t.participant.name || t.participant.identity}
+                    </span>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
+        ) : interviewerTracks.length === 0 ? (
+          <div className="waiting-container">
+            <p className="waiting-message">
+              Waiting for interviewers to join...
+            </p>
+          </div>
+        ) : (
+          <div className="interviewer-grid">
+            {interviewerTracks.map((t: any) => (
+              <div key={t.participant.identity} className="interviewers-tile">
+                <ParticipantTile trackRef={t} />
+                <span className="participant-label">
+                  {t.participant.name || t.participant.identity}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="pip-tile">
+          {localTrack && (
+            <>
+              <ParticipantTile trackRef={localTrack} />
+              <span className="participant-label">You</span>
+            </>
+          )}
         </div>
 
         {currentQuestion && (
@@ -387,7 +385,7 @@ const Interviewee = () => {
       <div className="prejoin-container">
         <div className="prejoin-card">
           <h2>Candidate Portal: {roomName}</h2>
-          <p className="prejoin-subtitle" style={{ color: "#94a3b8", fontSize: "14px", marginTop: "4px" }}>
+          <p className="prejoin-subtitle">
             Enter your details & room password to enter the interview
           </p>
 
@@ -434,8 +432,8 @@ const Interviewee = () => {
 
   return (
     <LiveKitRoom
-      video={true}
-      audio={true}
+      video={false}
+      audio={false}
       token={token}
       serverUrl={livekitUrl}
       onDisconnected={() => navigate(`/feedback/${encodeURIComponent(roomName || "")}`)}
