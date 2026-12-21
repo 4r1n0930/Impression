@@ -24,33 +24,35 @@ const socket: Socket = io(BACKEND_URL, {
 interface SuggestedQuestionItem {
   type?: string;
   question: string;
+  source?: string;
 }
 
 const parseSuggestedQuestions = (data: any): SuggestedQuestionItem[] => {
   if (!data) return [];
-  if (data.questions && Array.isArray(data.questions)) {
-    return data.questions.map((q: any) => {
-      if (typeof q === "string") return { question: q };
+  const raw = Array.isArray(data?.questions) ? data.questions : Array.isArray(data) ? data : [];
+  const items: SuggestedQuestionItem[] = raw
+    .map((q: any) => {
+      if (typeof q === "string") return { type: "PRIMARY", question: q, source: "predefined" };
       return {
         type: q.type || q.action || "NEXT",
-        question: q.question || q.suggestedQuestion || String(q)
+        question: q.question || q.suggestedQuestion || String(q),
+        source: q.source,
       };
-    });
+    })
+    .filter((q: SuggestedQuestionItem) => q.question && q.question.trim());
+
+  // Ensure 3 slots: 1 primary + 2 followups when available.
+  const primary = items.find((q) => String(q.type).toUpperCase() === "PRIMARY") || items[0];
+  const followups = items.filter((q) => q !== primary).slice(0, 2);
+  const out: SuggestedQuestionItem[] = [];
+  if (primary) out.push(primary);
+  for (const f of followups) out.push(f);
+  // if missing followups, fill with remaining items
+  for (const q of items) {
+    if (out.length >= 3) break;
+    if (!out.includes(q)) out.push(q);
   }
-  if (Array.isArray(data)) {
-    return data.map((q: any) => {
-      if (typeof q === "string") return { question: q };
-      return {
-        type: q.type || q.action || "NEXT",
-        question: q.question || q.suggestedQuestion || String(q)
-      };
-    });
-  }
-  if (typeof data === "object") {
-    if (data.question) return [{ type: data.type || "NEXT", question: data.question }];
-    if (data.suggestedQuestion) return [{ type: data.action || "NEXT", question: data.suggestedQuestion }];
-  }
-  return [];
+  return out.slice(0, 3);
 };
 
 const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string }) => {
@@ -391,6 +393,15 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
                 >
                   <RefreshCw size={15} className={isLoadingSuggestions ? "animate-spin" : ""} />
                   {isLoadingSuggestions ? "Generating..." : "Refresh Suggestions"}
+                </button>
+                <button
+                  className="refresh-btn"
+                  onClick={() => {
+                    socket.emit("endInterview", { roomName });
+                  }}
+                  title="Finalize transcript and enable report generation"
+                >
+                  End Interview
                 </button>
               </div>
             </div>

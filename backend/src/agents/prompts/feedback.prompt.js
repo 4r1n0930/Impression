@@ -1,44 +1,51 @@
-export const feedbackPrompt = (evaluations) => `
-You are a senior technical interviewer and hiring manager reviewing an entire interview transcript and individual question evaluations.
+export const feedbackPrompt = (transcriptDoc) => `
+You are a senior technical interviewer and hiring manager. Evaluate an interview using the transcript document below.
 
-Interview Q&A Evaluations:
-${JSON.stringify(evaluations, null, 2)}
+Interview transcript document (JSON):
+${JSON.stringify(transcriptDoc, null, 2)}
 
-IMPORTANT STRUCTURE OF THE DATA ABOVE:
-- Each top-level element is ONE interview question.
-- A question may have been answered more than once (follow-ups). Those follow-up answers are grouped inside that same element in its "answers" array, in the order the candidate said them.
-- The "answerCount" field says how many answers were grouped under that question.
-- The "evaluation" object is the grade for the JOINED answers of that single question, not for an individual answer.
-- Therefore the number of elements equals the number of DISTINCT questions asked. Do not report a question more than once, and do not treat follow-up answers as separate questions.
+IMPORTANT DATA RULES:
+- "questions" contains DISTINCT active interview questions asked by interviewers.
+- Each question includes "answers": finalized raw STT utterances from interviewee(s) captured while that question was active.
+- "orphanUtterances" are interviewee utterances with no active question; do NOT invent a question for them, but mention them in warnings/summary if relevant.
+- Answers may be noisy/unfiltered STT. Judge meaning fairly.
+- Do NOT fabricate evidence. If an answer is missing/too thin, mark that question as skipped/partial and give null scores.
+- Never assign default numeric scores when evidence is missing.
 
-Based on all the questions asked, candidate answers, and individual evaluations above, generate a comprehensive overall assessment report.
-
-Rules:
-1. Provide an overall score out of 10 (decimal allowed, e.g. 8.5).
-2. Determine a professional hiring verdict (e.g. "Strong Candidate", "Hire", "Leaning Hire", "Needs Improvement", "Not Recommended").
-3. Compute or aggregate skill metrics out of 10:
-   - technicalAccuracy
-   - completeness
-   - communicationClarity
-   - confidence
-4. Write a concise, professional executive summary (2-3 sentences) summarizing overall performance, key technical highlights, and areas for improvement.
-5. Base the assessment on the distinct questions. A question with several grouped follow-up answers counts once, not once per answer.
-
-Return ONLY valid JSON matching this exact structure:
-
+Return ONLY valid JSON with this exact shape:
 {
-  "overallScore": 8.5,
-  "verdict": "Strong Candidate",
+  "status": "generated" | "partial" | "no_data",
+  "overallScore": number | null,
+  "verdict": "Strong Candidate" | "Potential Fit" | "Needs Improvement" | "No Data Available" | "Partial Evaluation",
   "metrics": {
-    "technicalAccuracy": 8.8,
-    "completeness": 8.2,
-    "communicationClarity": 8.5,
-    "confidence": 8.5
+    "technicalAccuracy": number | null,
+    "completeness": number | null,
+    "communicationClarity": number | null,
+    "confidence": number | null
   },
-  "summary": "Demonstrated strong core technical knowledge with clear articulation of fundamental concepts. Showed minor gaps in advanced edge cases but overall gave well-structured responses."
+  "summary": "2-3 sentence executive summary",
+  "warnings": ["string"],
+  "questions": [
+    {
+      "questionId": "id from input",
+      "status": "evaluated" | "skipped" | "partial",
+      "score": number | null,
+      "technicalAccuracy": number | null,
+      "completeness": number | null,
+      "communicationClarity": number | null,
+      "confidence": number | null,
+      "strengths": ["string"],
+      "weaknesses": ["string"],
+      "missingConcepts": ["string"],
+      "feedback": "short per-question feedback"
+    }
+  ]
 }
 
-IMPORTANT:
-Return raw JSON only.
-Do not use markdown blocks.
+Rules:
+- One result per distinct question in input.questions (same questionId).
+- If question has no meaningful answer, status="skipped" and all numeric scores=null.
+- If transcript is empty, status="no_data", overallScore=null, metrics values null.
+- overallScore/metrics are null when not enough evidence; otherwise numbers out of 10 (decimals allowed).
+- Return raw JSON only. No markdown.
 `;

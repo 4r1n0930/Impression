@@ -18,7 +18,6 @@ import transcriptService from "./src/services/transcriptService.js";
 import { verifyToken } from "./src/utils/auth.js";
 import { primeApiKey } from "./src/services/geminiKeyService.js";
 
-// const deepgramConnections = new Map();
 const deepgramConnections = new Map();
 
 dotenv.config();
@@ -26,11 +25,8 @@ const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
 });
 
-// Fix for some network environments
 dns.setServers(['8.8.8.8', '1.1.1.1']);
 
-
-// Connect to Database
 await connectDB();
 
 const app = express();
@@ -45,17 +41,11 @@ const io = new Server(server, {
 app.set("io", io);
 
 // Store active users in meetings
-const activeUsers = new Map(); // roomName -> [{ socketId, userName, email }]
+const activeUsers = new Map(); // roomName -> [{ socketId, userId, userName, email, role, participantId }]
 
-// Verify the JWT on the handshake so that socket.userId is derived server-side.
-// Without this, a client can claim any email and consume that user's Gemini key.
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
-
-  if (!token) {
-    return next(new Error("Authentication required"));
-  }
-
+  if (!token) return next(new Error("Authentication required"));
   try {
     const decoded = verifyToken(token);
     socket.userId = decoded.userId;
@@ -68,84 +58,99 @@ io.use((socket, next) => {
 
 io.on("connection", (socket) => {
   console.log(" User Connected:", socket.id);
-  function connectDeepgram(roomName, role, userId) {
-    if (deepgramConnections.has(socket.id)) {
-      return deepgramConnections.get(socket.id);
-    }
+
+  const makeHandlers = (roomName) => ({
+    onInterviewerFinal: async (finalTranscript, meta) => {
+      const result = await interviewController.processInterviewerSpeech(roomName, finalTranscript, {
+        ...meta,
+        userId: socket.userId,
+        speakerId: meta.speakerId || socket.id,
+      });
+      if (result.type === "QUESTION") {
+        io.to(roomName).emit("question:detected", result);
+        // Follow-ups regenerate when active question is identified (hybrid trigger).
+        const suggestions = await interviewController.generateFollowups(roomName, socket.userId);
+        io.to(roomName).emit("ai-suggested-questions", suggestions);
+      }
+    },
+    onIntervieweeFinal: async (finalTranscript, meta) => {
+      const capture = interviewController.captureIntervieweeUtterance(roomName, finalTranscript, {
+        ...meta,
+        userId: socket.userId,
+        speakerId: meta.speakerId || socket.id,
+      });
+      if (capture?.stored && !capture.orphan) {
+        io.to(roomName).emit("answer:captured", {
+          roomName,
+          questionId: capture.questionId,
+          utteranceId: capture.utterance?.id,
+        });
+        // Follow-ups regenerate after finalized interviewee answer (hybrid trigger).
+        const suggestions = await interviewController.generateFollowups(roomName, socket.userId);
+        io.to(roomName).emit("ai-suggested-questions", suggestions);
+      } else if (capture?.orphan) {
+        io.to(roomName).emit("answer:orphan", { roomName, utteranceId: capture.utterance?.id });
+      }
+    },
+  });
+
+  function connectDeepgram(roomName, role, userId, participantId) {
+    if (deepgramConnections.has(socket.id)) return deepgramConnections.get(socket.id);
+    const handlers = makeHandlers(roomName);
     const connection = createDeepgramConnection(
       socket,
       roomName,
       role,
-      async ({ roomName, role, transcript, isUtteranceEnd, speechFinal }) => {
-
+      { speakerId: socket.id, participantId: participantId || null, userId },
+      async (payload) => {
         await transcriptService.handleTranscript({
-          io,
-          roomName,
-          role,
-          transcript,
-          userId: socket.userId || userId,
-          isUtteranceEnd,
-          speechFinal,
+          roomName: payload.roomName,
+          role: payload.role,
+          transcript: payload.transcript,
+          isUtteranceEnd: payload.isUtteranceEnd,
+          speechFinal: payload.speechFinal,
+          meta: payload.meta || {},
+          handlers,
         });
-
       }
     );
-
     deepgramConnections.set(socket.id, connection);
-
     return connection;
   }
-  // When user joins a meeting room
+
   socket.on("joinMeeting", async (data) => {
-    const { roomName, userName, email, role } = data;
-
-    // Identity comes from the verified handshake, never from client-supplied data.
+    const { roomName, userName, email, role, participantId, roleProfile } = data || {};
     const userId = socket.userId;
-
     if (!userId) {
       socket.emit("error", { message: "Authentication required to join a room." });
       return;
     }
 
-    // Warm the API key cache once so grading does not hit the DB per answer.
     await primeApiKey(userId);
 
-    // Add user to room
     socket.join(roomName);
-
-    // Pin room/role to the verified join. The lazy Deepgram reconnect below must
-    // not trust client-supplied values from "pcm-data".
     socket.roomName = roomName;
     socket.role = role;
+    socket.participantId = participantId || null;
 
-    // Ensure interview session exists before starting Deepgram to avoid race conditions.
-    // The session is owned by the interviewee, who is the one who reads the report.
     const normalizedRole = String(role || "").toUpperCase();
     interviewController.initSession(
       roomName,
-      normalizedRole === "INTERVIEWEE" ? userId : null
+      normalizedRole === "INTERVIEWEE" ? userId : null,
+      typeof roleProfile === "string" ? roleProfile : "general"
     );
+    if (roleProfile) interviewController.setRoleProfile(roomName, roleProfile);
 
-    // Track user
-    if (!activeUsers.has(roomName)) {
-      activeUsers.set(roomName, []);
-    }
+    if (!activeUsers.has(roomName)) activeUsers.set(roomName, []);
     const roomUsers = activeUsers.get(roomName);
-    const existingIdx = roomUsers.findIndex(u => u.socketId === socket.id);
-    if (existingIdx !== -1) {
-      roomUsers[existingIdx] = { socketId: socket.id, userName, email };
-    } else {
-      roomUsers.push({ socketId: socket.id, userName, email });
-    }
+    const existingIdx = roomUsers.findIndex((u) => u.socketId === socket.id);
+    const userRecord = { socketId: socket.id, userId, userName, email, role, participantId: participantId || null };
+    if (existingIdx !== -1) roomUsers[existingIdx] = userRecord;
+    else roomUsers.push(userRecord);
 
-    // Now connect to Deepgram (after session and user tracking is initialized)
-    connectDeepgram(roomName, role, userId);
+    connectDeepgram(roomName, role, userId, participantId);
 
-
-    // Get all users in this room
     const usersInRoom = activeUsers.get(roomName);
-
-    // Notify all users in room that someone joined
     io.to(roomName).emit("userJoined", {
       userName,
       email,
@@ -153,109 +158,108 @@ io.on("connection", (socket) => {
       users: usersInRoom,
     });
 
-    // Send initial AI suggested questions for interviewer joining room
-    if (role === "interviewer" || role === "INTERVIEWER") {
+    // Send initial 3-slot suggestions (1 primary + follow-up slots). No LLM unless active question exists.
+    if (normalizedRole === "INTERVIEWER") {
       try {
-        const initialSuggestions = await interviewController.refreshSuggestions(roomName, userId);
-        socket.emit("ai-suggested-questions", initialSuggestions);
+        const suggestions = await interviewController.refreshSuggestions(roomName, userId);
+        socket.emit("ai-suggested-questions", suggestions);
       } catch (err) {
         console.error("Error generating initial AI suggestions on join:", err);
       }
     }
-
   });
+
+  // Manual interviewer transcript input (if used) goes through same pipeline.
   socket.on("interviewer:transcript", async ({ roomName, transcript }) => {
-    const result =
-      await interviewController.processInterviewerSpeech(roomName, transcript, socket.userId);
-
-    if (result.type === "QUESTION") {
-      io.to(roomName).emit("question:detected", result);
-    }
+    const handlers = makeHandlers(roomName);
+    await handlers.onInterviewerFinal(String(transcript || ""), {
+      speakerId: socket.id,
+      participantId: socket.participantId || null,
+      userId: socket.userId,
+      receivedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      source: "manual",
+    });
   });
-  // socket.on("answer:submit", async (data) => {
-  //   try {
-  //     // TODO: Integrate with EvaluationAgent once it's converted to ES modules
-  //     // const result = await EvaluationAgent.process(data.question, data.answer);
 
-  //     const result = {
-  //       success: true,
-  //       message: "Answer submitted successfully"
-  //     };
-
-  //     socket.emit("answer:saved", result);
-  //   } catch (error) {
-  //     console.error(error);
-
-  //     socket.emit("answer:error", {
-  //       success: false,
-  //       message: "Unable to save answer",
-  //     });
-  //   }
-  // });
   socket.on("pcm-data", (data) => {
     try {
       if (!data || !data.pcm) return;
       let connection = deepgramConnections.get(socket.id);
-
       if (!connection) {
         connection = connectDeepgram(
           socket.roomName || data.roomName,
           socket.role || data.role,
-          socket.userId
+          socket.userId,
+          socket.participantId || data.participantId
         );
       }
-
+      if (socket.participantId == null && data?.participantId) {
+        socket.participantId = data.participantId;
+      }
       if (connection && typeof connection.send === "function") {
-        connection.send(
-          Buffer.from(new Int16Array(data.pcm).buffer)
-        );
+        connection.send(Buffer.from(new Int16Array(data.pcm).buffer));
       }
     } catch (err) {
       console.error("PCM processing error:", err);
     }
   });
+
   socket.on("refresh-suggestions", async ({ roomName }) => {
     try {
       io.to(roomName).emit("ai-suggestions-pending", { roomName });
-
-      const suggestions = await interviewController.refreshSuggestions(
-        roomName,
-        socket.userId
-      );
+      const suggestions = await interviewController.refreshSuggestions(roomName, socket.userId);
       io.to(roomName).emit("ai-suggested-questions", suggestions);
     } catch (err) {
       console.error("Error refreshing AI suggestions:", err);
     }
   });
-  // When user leaves meeting
+
+  socket.on("endInterview", async ({ roomName }) => {
+    try {
+      const targetRoom = roomName || socket.roomName;
+      if (!targetRoom) return;
+      // Flush pending transcripts for room before finalizing.
+      const handlers = makeHandlers(targetRoom);
+      await transcriptService.flushAllForRoom(targetRoom, handlers);
+      const doc = interviewController.finalizeSession(targetRoom);
+      io.to(targetRoom).emit("interview:ended", { roomName: targetRoom, endedAt: doc.endedAt });
+    } catch (err) {
+      console.error("Error ending interview:", err);
+    }
+  });
+
   socket.on("leaveMeeting", async (data) => {
-    const { roomName, userName } = data;
+    const { roomName, userName } = data || {};
+    const targetRoom = roomName || socket.roomName;
+    const role = String(socket.role || data?.role || "interviewee").toLowerCase();
 
-    // Grade any answer still buffered before the audio stream is torn down.
-    await transcriptService.flushAllForRoom(roomName);
+    if (targetRoom) {
+      const handlers = makeHandlers(targetRoom);
+      // Flush only this speaker's pending buffer.
+      await transcriptService.flushSpeaker(targetRoom, role, socket.id, handlers);
+    }
 
-    if (activeUsers.has(roomName)) {
-      const users = activeUsers.get(roomName);
-      const index = users.findIndex(u => u.socketId === socket.id);
+    if (targetRoom && activeUsers.has(targetRoom)) {
+      const users = activeUsers.get(targetRoom);
+      const index = users.findIndex((u) => u.socketId === socket.id);
       const connection = deepgramConnections.get(socket.id);
 
       if (index > -1) {
         users.splice(index, 1);
-        console.log(`${userName} left room: ${roomName}`);
+        console.log(`${userName || "User"} left room: ${targetRoom}`);
 
-        // Notify all remaining users
-        io.to(roomName).emit("userLeft", {
+        io.to(targetRoom).emit("userLeft", {
           userName,
           totalUsers: users.length,
           users: users,
         });
 
-        // Clean up empty rooms
         if (users.length === 0) {
-          activeUsers.delete(roomName);
-          console.log(` Room ${roomName} is now empty, removed from tracking`);
+          activeUsers.delete(targetRoom);
+          console.log(` Room ${targetRoom} is now empty, removed from tracking`);
         } else {
-          console.log(` Room ${roomName} now has ${users.length} users`);
+          console.log(` Room ${targetRoom} now has ${users.length} users`);
         }
 
         if (connection) {
@@ -268,42 +272,32 @@ io.on("connection", (socket) => {
 
   socket.on("disconnect", async () => {
     console.log("User Disconnected:", socket.id);
-
     const connection = deepgramConnections.get(socket.id);
 
-    // Flush any room this socket was actually in, before finishing the stream,
-    // so a trailing answer is graded instead of discarded.
+    // Flush only this socket's own buffers.
     const roomsToFlush = [...activeUsers.entries()]
       .filter(([, users]) => users.some((u) => u.socketId === socket.id))
       .map(([roomName]) => roomName);
 
-    await Promise.all(
-      roomsToFlush.map((roomName) => transcriptService.flushAllForRoom(roomName))
-    );
+    for (const roomName of roomsToFlush) {
+      const role = String(socket.role || "interviewee").toLowerCase();
+      const handlers = makeHandlers(roomName);
+      await transcriptService.flushSpeaker(roomName, role, socket.id, handlers);
+    }
 
     if (connection) {
       connection.finish();
       deepgramConnections.delete(socket.id);
     }
 
-    // Remove user from all rooms on disconnect
     for (const [roomName, users] of activeUsers.entries()) {
-      const index = users.findIndex(u => u.socketId === socket.id);
+      const index = users.findIndex((u) => u.socketId === socket.id);
       if (index > -1) {
         const userName = users[index].userName;
         users.splice(index, 1);
-
         console.log(`${userName} disconnected from room: ${roomName}`);
-
-        io.to(roomName).emit("userLeft", {
-          userName,
-          totalUsers: users.length,
-          users: users,
-        });
-
-        if (users.length === 0) {
-          activeUsers.delete(roomName);
-        }
+        io.to(roomName).emit("userLeft", { userName, totalUsers: users.length, users });
+        if (users.length === 0) activeUsers.delete(roomName);
       }
     }
   });
@@ -312,62 +306,103 @@ io.on("connection", (socket) => {
 // Middleware
 app.use(cors());
 app.use(express.json());
+
+// Legacy endpoint kept for compatibility.
 app.post("/interview/question", async (req, res) => {
   try {
     const response = await ai.models.generateContent({
-      model: "gemini-3.1-flash",
+      model: "gemini-3.5-flash-lite",
       contents: `Generate exactly 3 interview questions for a java developer.
       Rules:
-        - Return only questions
-        - One question per line 
-        - No numbering
-        - No extra text
-        `,
+      - Start with a basic question
+      - Then medium
+      - Then slightly advanced
+      - Keep questions short and clear
+      - Return ONLY valid JSON in this format:
+
+      {
+        "questions": [
+          "question 1",
+          "question 2",
+          "question 3"
+        ]
+      }
+      `,
     });
-
-    const text = response.text || "";
-    const questions = text
-      .split("\n")
-      .map((q) => q.replace(/^\d+\.\s*/, "").trim())
-      .filter((q) => q.length > 0);
-
-    res.json({ questions });
+    const rawText = response.candidates[0].content.parts[0].text;
+    const cleaned = rawText.replace(/```json\n?|\n?```/g, "").trim();
+    const data = JSON.parse(cleaned);
+    res.json({ questions: data.questions });
   } catch (error) {
     console.error("Gemini Error:", error);
-
-    res.status(500).json({
-      message: "Failed to generate questions",
-    });
+    res.status(500).json({ error: "Failed to generate question" });
   }
 });
+
+// Not used in live flow (manual debug). Kept but routed through same controller.
 app.post("/interview/select-question", (req, res) => {
-  const { question, roomName = "default" } = req.body;
-
-  interviewController.setCurrentQuestion(roomName, question);
-
-  res.json({
-    success: true
-  });
+  try {
+    const { roomName, question } = req.body;
+    if (!roomName || !question) {
+      return res.status(400).json({ success: false, message: "roomName and question are required" });
+    }
+    interviewController.initSession(roomName);
+    const session = interviewController.getSession(roomName);
+    if (session.activeQuestion) interviewController._closeActiveQuestion(session, "manual_select");
+    const q = {
+      id: `q_manual_${Date.now()}`,
+      key: interviewController.questionKey(question),
+      text: String(question),
+      category: "technical",
+      ambiguous: false,
+      candidates: [],
+      askedBy: { speakerId: "manual", participantId: null, userId: socketSafeUser(req) },
+      status: "active",
+      openedAt: new Date().toISOString(),
+      closedAt: null,
+      closeReason: null,
+      answers: [],
+      evaluation: null,
+      followUpCount: 0,
+    };
+    session.activeQuestion = q;
+    session.questions.push(q);
+    interviewController._markPrimaryUsed(session, q.text);
+    return res.status(200).json({ success: true, activeQuestion: q });
+  } catch (error) {
+    console.error("Error selecting question:", error);
+    return res.status(500).json({ success: false, message: "Failed to select question" });
+  }
 });
-// Static files for uploaded content
-app.use("/uploads", express.static("src/uploads"));
 
-// Routes
+function socketSafeUser(req) {
+  return req?.user?._id ? String(req.user._id) : null;
+}
+
+app.get("/", (req, res) => {
+  res.status(200).send("API running");
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
+
 app.use("/auth", authRoutes);
 app.use("/dashboard", dashboardRoutes);
 app.use("/api", apiRoutes);
-app.use("/rooms", roomRoutes);
 app.use("/interview", interviewRoutes);
-
-process.on("unhandledRejection", (reason, promise) => {
-  console.error("Unhandled Rejection at:", promise, "reason:", reason);
-});
+app.use("/rooms", roomRoutes);
 
 process.on("uncaughtException", (err) => {
-  console.error("Uncaught Exception thrown:", err);
+  console.error("UNCAUGHT EXCEPTION:", err);
+});
+
+process.on("unhandledRejection", (err) => {
+  console.error("UNHANDLED REJECTION:", err);
 });
 
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, async () => {
-  console.log(`Server running on port ${PORT}`);
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Server + Socket running on port ${PORT}`);
 });

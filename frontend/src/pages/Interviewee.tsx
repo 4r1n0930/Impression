@@ -96,9 +96,13 @@ const IntervieweeLayout = ({ roomName, name }: { roomName: string; name: string 
         setCurrentQuestion(data.question);
       }
     });
+    socket.on("interview:ended", () => {
+      // no-op for now; report can be viewed after end
+    });
 
     return () => {
       socket.off("question:detected");
+      socket.off("interview:ended");
     };
   }, []);
 

@@ -29,21 +29,24 @@ interface QuestionFeedback {
   answers?: string[];
   answerCount?: number;
   category?: string;
-  score: number;
-  technicalAccuracy: number;
-  completeness: number;
-  communicationClarity: number;
-  confidence: number;
+  status?: string;
+  score: number | null;
+  technicalAccuracy: number | null;
+  completeness: number | null;
+  communicationClarity: number | null;
+  confidence: number | null;
   strengths: string[];
   weaknesses: string[];
   missingConcepts: string[];
+  feedback?: string;
+  ambiguous?: boolean;
 }
 
 interface OverallMetrics {
-  technicalAccuracy: number;
-  completeness: number;
-  communicationClarity: number;
-  confidence: number;
+  technicalAccuracy: number | null;
+  completeness: number | null;
+  communicationClarity: number | null;
+  confidence: number | null;
 }
 
 interface FeedbackReportData {
@@ -51,11 +54,14 @@ interface FeedbackReportData {
   candidateName?: string;
   interviewDate: string;
   durationMinutes: number;
-  overallScore: number;
+  overallScore: number | null;
   verdict: string;
   metrics: OverallMetrics;
   summary: string;
   hasLiveData?: boolean;
+  status?: string;
+  warnings?: string[];
+  orphanUtterances?: any[];
   questions: QuestionFeedback[];
 }
 
@@ -66,11 +72,17 @@ interface ReportError {
   message: string;
 }
 
-/** Converts an overall score out of 10 into a 0-100 percentage for the score ring. */
 function scoreRingPct(score: unknown): number {
   const value = Number(score);
   if (!Number.isFinite(value)) return 0;
   return Math.min(100, Math.max(0, value * 10));
+}
+
+function fmtMetric(score: unknown): string {
+  if (score === null || score === undefined || score === "") return "N/A";
+  const value = Number(score);
+  if (!Number.isFinite(value)) return "N/A";
+  return value.toFixed(1);
 }
 
 const Feedback: React.FC = () => {
@@ -338,12 +350,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Technical Accuracy</span>
-                <span className="metric-score">{reportData.metrics.technicalAccuracy}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics.technicalAccuracy)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill green" 
-                  style={{ width: `${Math.min(100, reportData.metrics.technicalAccuracy * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics.technicalAccuracy) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -351,12 +363,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Completeness</span>
-                <span className="metric-score">{reportData.metrics.completeness}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics.completeness)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill purple" 
-                  style={{ width: `${Math.min(100, reportData.metrics.completeness * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics.completeness) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -364,12 +376,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Communication Clarity</span>
-                <span className="metric-score">{reportData.metrics.communicationClarity}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics.communicationClarity)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill blue" 
-                  style={{ width: `${Math.min(100, reportData.metrics.communicationClarity * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics.communicationClarity) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -377,12 +389,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Confidence</span>
-                <span className="metric-score">{reportData.metrics.confidence}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics.confidence)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill emerald" 
-                  style={{ width: `${Math.min(100, reportData.metrics.confidence * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics.confidence) || 0) * 10)}%` }}
                 />
               </div>
             </div>
