@@ -4,7 +4,7 @@ import Room from "../models/Room.js";
 class RoomController {
   async createRoom(req, res) {
     try {
-      const { roomName, maxInterviewers, password } = req.body;
+      const { roomName, maxInterviewers, password, roomType = "interview" } = req.body;
 
       if (!password) {
         return res.status(400).json({ message: "Meeting password is required" });
@@ -14,11 +14,16 @@ class RoomController {
         return res.status(400).json({ message: "maxInterviewers must be between 1 and 10" });
       }
 
+      if (!["interview", "impromptu"].includes(roomType)) {
+        return res.status(400).json({ message: "roomType must be interview or impromptu" });
+      }
+
       const room = await roomService.createRoom({
         name: roomName,
         maxInterviewers,
         password,
         creator: req.user._id,
+        roomType,
       });
 
       res.status(201).json({
@@ -46,6 +51,7 @@ class RoomController {
           maxInterviewers: room.maxInterviewers,
           creator: room.creator,
           createdAt: room.createdAt,
+          roomType: room.roomType,
         },
       });
     } catch (error) {
