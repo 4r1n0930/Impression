@@ -1,5 +1,6 @@
 import express from "express";
 import InterviewQuestion from "../models/InterviewQuestion.js";
+import InterviewSession from "../models/InterviewSession.js";
 import Room from "../models/Room.js";
 import Report from "../models/Report.js";
 import { auth } from "../middleware/auth.js";
@@ -8,11 +9,146 @@ import feedbackAgent from "../agents/FeedbackAgent.js";
 
 const router = express.Router();
 
+// Prevent duplicate concurrent FeedbackAgent executions for the same room.
+const feedbackInFlight = new Map();
+
 async function resolveReportOwner(roomName) {
   const sessionUserId = interviewController.getInterviewOwner(roomName);
   if (sessionUserId) return sessionUserId;
+  const persistedSession = await InterviewSession.findOne({ roomName }).select("ownerUserId").lean();
+  if (persistedSession?.ownerUserId) return String(persistedSession.ownerUserId);
   const room = await Room.findOne({ name: roomName }).select("creator").lean();
   return room?.creator ? String(room.creator) : null;
+}
+
+export async function generateAndPersistFeedbackReport(roomName, ownerId, userIdForKey = ownerId) {
+  if (feedbackInFlight.has(roomName)) {
+    return feedbackInFlight.get(roomName);
+  }
+
+  const job = (async () => {
+    // 1. Prefer live/finalized in-memory session; fall back to persisted InterviewSession (survives restarts).
+    let transcriptDoc = null;
+    if (interviewController.hasSession(roomName)) {
+      const finalized = interviewController.finalizeSession(roomName);
+      transcriptDoc = finalized.doc || finalized;
+      await interviewController.persistSession(roomName);
+    } else {
+      transcriptDoc = await interviewController.loadTranscriptDocumentFromDb(roomName);
+    }
+
+    if (!transcriptDoc) {
+      return null;
+    }
+
+    const effectiveOwner = ownerId || transcriptDoc.ownerUserId || null;
+
+    // 2. Pass structured dual-transcript document to FeedbackAgent (post-interview only).
+    const feedback = await feedbackAgent.process(transcriptDoc, userIdForKey || effectiveOwner, roomName);
+
+    const questions = (feedback.questions || []).map((q, idx) => ({
+      id: idx + 1,
+      questionId: q.questionId,
+      question: q.question || `Question ${idx + 1}`,
+      category: q.category || "technical",
+      origin: q.origin || "interviewer",
+      type: q.type || "INTERVIEWER",
+      source: q.source || "interviewer",
+      utteranceId: q.utteranceId || null,
+      parentQuestionId: q.parentQuestionId || null,
+      followUpIds: Array.isArray(q.followUpIds) ? q.followUpIds : [],
+      followUps: Array.isArray(q.followUps) ? q.followUps : [],
+      ambiguous: Boolean(q.ambiguous),
+      askedBy: q.askedBy || null,
+      openedAt: q.openedAt || null,
+      closedAt: q.closedAt || null,
+      completedAt: q.completedAt || q.closedAt || null,
+      closeReason: q.closeReason || null,
+      answer: (q.answers || []).map((a) => a.text || a.rawText).filter(Boolean).join("\n\n"),
+      answers: (q.answers || []).map((a) => a.text || a.rawText).filter(Boolean),
+      answerUtterances: q.answers || [],
+      answerCount: q.answerCount ?? (q.answers || []).length,
+      status: q.status || "skipped",
+      score: q.score ?? null,
+      technicalAccuracy: q.technicalAccuracy ?? null,
+      depthOfUnderstanding: q.depthOfUnderstanding ?? null,
+      problemSolving: q.problemSolving ?? null,
+      completeness: q.completeness ?? null,
+      communicationClarity: q.communicationClarity ?? null,
+      confidence: q.confidence ?? null,
+      strengths: Array.isArray(q.strengths) ? q.strengths : [],
+      weaknesses: Array.isArray(q.weaknesses) ? q.weaknesses : [],
+      missingConcepts: Array.isArray(q.missingConcepts) ? q.missingConcepts : [],
+      recommendations: Array.isArray(q.recommendations) ? q.recommendations : [],
+      feedback: q.feedback || "",
+    }));
+
+    const hasLiveData =
+      questions.length > 0 ||
+      (transcriptDoc.orphanUtterances || []).length > 0 ||
+      (transcriptDoc.interviewer_transcript || []).length > 0 ||
+      (transcriptDoc.interviewee_transcript || []).length > 0;
+
+    const startMs = transcriptDoc.startedAt ? new Date(transcriptDoc.startedAt).getTime() : NaN;
+    const endMs = transcriptDoc.endedAt ? new Date(transcriptDoc.endedAt).getTime() : NaN;
+    const computedDuration = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? Math.max(1, Math.round((endMs - startMs) / 60000))
+      : Math.max(1, questions.length * 5);
+
+    const reportPayload = {
+      roomName,
+      ownerUserId: effectiveOwner,
+      status: feedback.status || "partial",
+      interviewDate: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+      durationMinutes: computedDuration,
+      overallScore: feedback.overallScore ?? null,
+      verdict: feedback.verdict || "Not Available",
+      metrics: feedback.metrics || {
+        technicalAccuracy: null,
+        depthOfUnderstanding: null,
+        problemSolving: null,
+        communicationClarity: null,
+        completeness: null,
+        confidence: null,
+      },
+      summary: feedback.summary || "",
+      strengths: Array.isArray(feedback.strengths) ? feedback.strengths : [],
+      weaknesses: Array.isArray(feedback.weaknesses) ? feedback.weaknesses : [],
+      recommendations: Array.isArray(feedback.recommendations) ? feedback.recommendations : [],
+      participants: transcriptDoc.participants || [],
+      interviewer_transcript: transcriptDoc.interviewer_transcript || [],
+      interviewee_transcript: transcriptDoc.interviewee_transcript || [],
+      questions,
+      orphanUtterances: transcriptDoc.orphanUtterances || [],
+      warnings: Array.from(new Set([...(transcriptDoc.warnings || []), ...(feedback.warnings || [])])),
+      transcript: transcriptDoc,
+      hasLiveData,
+    };
+
+    const saved = await Report.findOneAndUpdate(
+      { roomName, ownerUserId: effectiveOwner },
+      { $set: { ...reportPayload, updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    ).lean();
+
+    // Link report back to persisted InterviewSession for full relational traceability.
+    if (saved?._id) {
+      await InterviewSession.updateOne(
+        { roomName },
+        { $set: { reportId: saved._id, status: "completed", updatedAt: new Date() } }
+      ).catch(() => {});
+    }
+
+    // Keep memory clean after persisting final report.
+    interviewController.clearInterview(roomName);
+
+    return { ...saved, hasLiveData };
+  })().finally(() => {
+    feedbackInFlight.delete(roomName);
+  });
+
+  feedbackInFlight.set(roomName, job);
+  return job;
 }
 
 router.get("/feedback/:roomName", auth, async (req, res) => {
@@ -26,11 +162,16 @@ router.get("/feedback/:roomName", auth, async (req, res) => {
         return res.status(403).json({ success: false, message: "You are not allowed to view this interview report." });
       }
       if (existingAny.status && existingAny.status !== "failed") {
-        return res.json({ success: true, ...existingAny, hasLiveData: (existingAny.questions || []).length > 0 || (existingAny.orphanUtterances || []).length > 0 });
+        const hasLiveData =
+          (existingAny.questions || []).length > 0 ||
+          (existingAny.orphanUtterances || []).length > 0 ||
+          (existingAny.interviewer_transcript || []).length > 0 ||
+          (existingAny.interviewee_transcript || []).length > 0;
+        return res.json({ success: true, ...existingAny, hasLiveData });
       }
     }
 
-    const ownerId = await resolveReportOwner(roomName) || existingAny?.ownerUserId || null;
+    const ownerId = (await resolveReportOwner(roomName)) || existingAny?.ownerUserId || null;
     if (!ownerId) {
       return res.status(404).json({ success: false, message: "No interview session found for this room." });
     }
@@ -38,62 +179,12 @@ router.get("/feedback/:roomName", auth, async (req, res) => {
       return res.status(403).json({ success: false, message: "You are not allowed to view this interview report." });
     }
 
-    // Build transcript doc from in-memory session (captured during interview).
-    const transcriptDoc = interviewController.finalizeSession(roomName);
-    const feedback = await feedbackAgent.process(transcriptDoc, req.user._id, roomName);
+    const report = await generateAndPersistFeedbackReport(roomName, ownerId, req.user._id);
+    if (!report) {
+      return res.status(404).json({ success: false, message: "No interview session found for this room." });
+    }
 
-    const questions = (feedback.questions || []).map((q, idx) => ({
-      id: idx + 1,
-      questionId: q.questionId,
-      question: q.question || `Question ${idx + 1}`,
-      category: q.category || "technical",
-      ambiguous: Boolean(q.ambiguous),
-      askedBy: q.askedBy || null,
-      openedAt: q.openedAt || null,
-      closedAt: q.closedAt || null,
-      answer: (q.answers || []).map((a) => a.rawText).filter(Boolean).join("\n\n"),
-      answers: (q.answers || []).map((a) => a.rawText).filter(Boolean),
-      answerUtterances: q.answers || [],
-      answerCount: q.answerCount ?? (q.answers || []).length,
-      status: q.status || "skipped",
-      score: q.score ?? null,
-      technicalAccuracy: q.technicalAccuracy ?? null,
-      completeness: q.completeness ?? null,
-      communicationClarity: q.communicationClarity ?? null,
-      confidence: q.confidence ?? null,
-      strengths: Array.isArray(q.strengths) ? q.strengths : [],
-      weaknesses: Array.isArray(q.weaknesses) ? q.weaknesses : [],
-      missingConcepts: Array.isArray(q.missingConcepts) ? q.missingConcepts : [],
-      feedback: q.feedback || "",
-    }));
-
-    const reportPayload = {
-      roomName,
-      ownerUserId: ownerId,
-      status: feedback.status || "partial",
-      interviewDate: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-      durationMinutes: Math.max(1, questions.length * 5),
-      overallScore: feedback.overallScore ?? null,
-      verdict: feedback.verdict || "Not Available",
-      metrics: feedback.metrics || { technicalAccuracy: null, completeness: null, communicationClarity: null, confidence: null },
-      summary: feedback.summary || "",
-      questions,
-      orphanUtterances: transcriptDoc.orphanUtterances || [],
-      warnings: Array.from(new Set([...(transcriptDoc.warnings || []), ...(feedback.warnings || [])])),
-      transcript: transcriptDoc,
-      hasLiveData: questions.length > 0 || (transcriptDoc.orphanUtterances || []).length > 0,
-    };
-
-    const saved = await Report.findOneAndUpdate(
-      { roomName, ownerUserId: ownerId },
-      { $set: { ...reportPayload, updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    ).lean();
-
-    // Keep memory clean after persisting final report.
-    interviewController.clearInterview(roomName);
-
-    return res.json({ success: true, ...saved, hasLiveData: reportPayload.hasLiveData });
+    return res.json({ success: true, ...report });
   } catch (error) {
     console.error("Error generating interview feedback:", error);
     return res.status(500).json({ success: false, message: "Failed to generate interview feedback report" });

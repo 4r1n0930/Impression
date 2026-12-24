@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import Room from "../models/Room.js";
 import livekitService from "../services/livekitService.js";
 import { decrypt } from "../utils/cryptoUtils.js";
+import { generateToken } from "../utils/auth.js";
 import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
 
@@ -138,6 +139,18 @@ router.post("/token", async (req, res) => {
       livekitApiSecret,
     });
 
+    const socketToken = generateToken(
+      {
+        type: "room_socket",
+        roomName: room.name,
+        role: role.toLowerCase(),
+        participantId: identity,
+        name,
+        userId: authenticatedUserId ? String(authenticatedUserId) : null,
+        ownerUserId: String(user._id),
+      },
+      "6h"
+    );
     const practiceToken = room.roomType === "impromptu"
       ? jwt.sign(
         {
@@ -153,7 +166,9 @@ router.post("/token", async (req, res) => {
 
     res.json({
       token,
+      socketToken,
       role,
+      participantId: identity,
       livekitUrl,
       practiceToken,
     });

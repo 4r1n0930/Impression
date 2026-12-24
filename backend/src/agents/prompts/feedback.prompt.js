@@ -1,29 +1,53 @@
 export const feedbackPrompt = (transcriptDoc) => `
-You are a senior technical interviewer and hiring manager. Evaluate an interview using the transcript document below.
+You are a senior technical interviewer and hiring manager conducting the final post-interview evaluation.
+Evaluate the interview using the structured dual-transcript document below.
 
-Interview transcript document (JSON):
+Structured interview document (JSON):
 ${JSON.stringify(transcriptDoc, null, 2)}
 
-IMPORTANT DATA RULES:
-- "questions" contains DISTINCT active interview questions asked by interviewers.
-- Each question includes "answers": finalized raw STT utterances from interviewee(s) captured while that question was active.
-- "orphanUtterances" are interviewee utterances with no active question; do NOT invent a question for them, but mention them in warnings/summary if relevant.
-- Answers may be noisy/unfiltered STT. Judge meaning fairly.
-- Do NOT fabricate evidence. If an answer is missing/too thin, mark that question as skipped/partial and give null scores.
-- Never assign default numeric scores when evidence is missing.
+DATA STRUCTURE:
+- "interviewer_transcript": chronological finalized utterances from all interviewers (preserves speaker_id, utterance_id, timestamp, text).
+- "interviewee_transcript": chronological raw, unfiltered finalized utterances from the interviewee.
+- "questions": DISTINCT interview questions that were active/asked, each with:
+  - "id", "question", "category", "origin", "askedBy", "ambiguous"
+  - "answers": finalized interviewee utterances linked to that question
+  - "followUps": follow-up questions associated with that question
+- "orphanUtterances": interviewee utterances captured when no question was active. Do NOT invent a question for them, but mention them in warnings/summary if relevant.
 
-Return ONLY valid JSON with this exact shape:
+EVALUATION CRITERIA:
+1. Technical correctness (technicalAccuracy)
+2. Depth of understanding (depthOfUnderstanding)
+3. Problem-solving ability (problemSolving)
+4. Communication (communicationClarity)
+5. Completeness of answers (completeness)
+6. Confidence (confidence)
+7. Question-specific performance
+
+STRICT INTEGRITY RULES:
+- Answers may be noisy/unfiltered STT. Judge technical meaning fairly.
+- Do NOT fabricate evidence or assign default numeric scores when information is insufficient.
+- If a question has no meaningful answer or is unevaluable, set status="skipped" and ALL numeric scores to null.
+- If a question has an incomplete/cut-off answer, set status="partial" and score only dimensions with real evidence (null otherwise).
+- One result per distinct question in input.questions (matching exact questionId).
+- Overall score and metrics are out of 10 (decimals allowed), or null when insufficient evidence.
+
+Return ONLY valid JSON with this exact shape (no markdown):
 {
   "status": "generated" | "partial" | "no_data",
   "overallScore": number | null,
   "verdict": "Strong Candidate" | "Potential Fit" | "Needs Improvement" | "No Data Available" | "Partial Evaluation",
   "metrics": {
     "technicalAccuracy": number | null,
-    "completeness": number | null,
+    "depthOfUnderstanding": number | null,
+    "problemSolving": number | null,
     "communicationClarity": number | null,
+    "completeness": number | null,
     "confidence": number | null
   },
-  "summary": "2-3 sentence executive summary",
+  "summary": "2-4 sentence executive summary",
+  "strengths": ["string"],
+  "weaknesses": ["string"],
+  "recommendations": ["string"],
   "warnings": ["string"],
   "questions": [
     {
@@ -31,21 +55,17 @@ Return ONLY valid JSON with this exact shape:
       "status": "evaluated" | "skipped" | "partial",
       "score": number | null,
       "technicalAccuracy": number | null,
+      "depthOfUnderstanding": number | null,
+      "problemSolving": number | null,
       "completeness": number | null,
       "communicationClarity": number | null,
       "confidence": number | null,
       "strengths": ["string"],
       "weaknesses": ["string"],
       "missingConcepts": ["string"],
-      "feedback": "short per-question feedback"
+      "recommendations": ["string"],
+      "feedback": "detailed per-question feedback"
     }
   ]
 }
-
-Rules:
-- One result per distinct question in input.questions (same questionId).
-- If question has no meaningful answer, status="skipped" and all numeric scores=null.
-- If transcript is empty, status="no_data", overallScore=null, metrics values null.
-- overallScore/metrics are null when not enough evidence; otherwise numbers out of 10 (decimals allowed).
-- Return raw JSON only. No markdown.
 `;
