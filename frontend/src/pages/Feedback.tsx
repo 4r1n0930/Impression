@@ -32,18 +32,23 @@ interface QuestionFeedback {
   status?: string;
   score: number | null;
   technicalAccuracy: number | null;
+  depthOfUnderstanding?: number | null;
+  problemSolving?: number | null;
   completeness: number | null;
   communicationClarity: number | null;
   confidence: number | null;
   strengths: string[];
   weaknesses: string[];
   missingConcepts: string[];
+  recommendations?: string[];
   feedback?: string;
   ambiguous?: boolean;
 }
 
 interface OverallMetrics {
   technicalAccuracy: number | null;
+  depthOfUnderstanding?: number | null;
+  problemSolving?: number | null;
   completeness: number | null;
   communicationClarity: number | null;
   confidence: number | null;
@@ -58,9 +63,14 @@ interface FeedbackReportData {
   verdict: string;
   metrics: OverallMetrics;
   summary: string;
+  strengths?: string[];
+  weaknesses?: string[];
+  recommendations?: string[];
   hasLiveData?: boolean;
   status?: string;
   warnings?: string[];
+  interviewer_transcript?: any[];
+  interviewee_transcript?: any[];
   orphanUtterances?: any[];
   questions: QuestionFeedback[];
 }
@@ -242,14 +252,104 @@ const Feedback: React.FC = () => {
   }
 
   if (!reportData.questions || reportData.questions.length === 0) {
+    const capturedUtterances =
+      (reportData.orphanUtterances && reportData.orphanUtterances.length > 0
+        ? reportData.orphanUtterances
+        : reportData.interviewee_transcript) || [];
+    const hasCapturedAnswers = capturedUtterances.length > 0;
+
+    if (hasCapturedAnswers) {
+      return (
+        <div className="feedback-container">
+          <header className="feedback-header">
+            <div className="header-left">
+              <button className="back-btn" onClick={() => navigate("/dashboard")}>
+                <ArrowLeft size={18} />
+                <span>Dashboard</span>
+              </button>
+              <div className="title-section">
+                <h1>Interview Performance Report</h1>
+                <span className="room-badge">{reportData.roomName}</span>
+              </div>
+            </div>
+            <div className="header-actions">
+              <button className="btn-secondary" onClick={() => setReloadNonce((n) => n + 1)}>
+                <RotateCcw size={16} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </header>
+
+          <main className="feedback-main">
+            <div className="hero-score-card">
+              <div className="score-badge-group">
+                <div className="score-ring" style={{ "--score-pct": "0%" } as React.CSSProperties}>
+                  <span className="score-number">N/A</span>
+                </div>
+                <div className="verdict-container">
+                  <div className="verdict-tag">
+                    <AlertCircle size={18} />
+                    <span>{reportData.verdict || "Partial Evaluation"}</span>
+                  </div>
+                  <h2>Answers Captured — No Question Linked</h2>
+                  <p className="summary-text">
+                    {reportData.summary ||
+                      "Your speech was transcribed, but no interviewer question was active to link these answers for scoring."}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {Array.isArray(reportData.warnings) && reportData.warnings.length > 0 && (
+              <section className="qa-section">
+                <h3>
+                  <AlertCircle size={20} color="#f59e0b" /> Diagnostics
+                </h3>
+                <div className="qa-card expanded">
+                  <div className="qa-card-body">
+                    <ul>
+                      {reportData.warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            <section className="qa-section">
+              <h3>
+                <MessageSquare size={20} color="#60a5fa" /> Captured Unlinked Utterances ({capturedUtterances.length})
+              </h3>
+              <div className="qa-list">
+                {capturedUtterances.map((u: any, idx: number) => (
+                  <div key={u.utterance_id || idx} className="qa-card expanded">
+                    <div className="qa-card-body">
+                      <div className="answer-box">
+                        <h5>
+                          {u.speakerName || "Interviewee"}
+                          {u.timestamp ? ` · ${new Date(u.timestamp).toLocaleTimeString()}` : ""}
+                        </h5>
+                        <p>{u.text || u.rawText}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </main>
+        </div>
+      );
+    }
+
     return (
       <div className="feedback-container" style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
         <div style={{ textAlign: "center", color: "#ffffff", maxWidth: "480px" }}>
           <MessageSquare size={40} style={{ color: "#60a5fa", margin: "0 auto 16px" }} />
           <h2 style={{ marginBottom: "8px" }}>No Answers Recorded</h2>
           <p style={{ color: "#94a3b8", fontSize: "14px", marginBottom: "24px" }}>
-            This interview session is active, but no answers have been graded yet.
-            Reports become available once you have answered at least one question.
+            No transcript data was captured for this interview session.
+            Ensure both interviewer and candidate microphones are connected during the call.
           </p>
           <div style={{ display: "flex", gap: "12px", justifyContent: "center" }}>
             <button
@@ -303,7 +403,7 @@ const Feedback: React.FC = () => {
               className="score-ring"
               style={{ "--score-pct": `${scoreRingPct(reportData.overallScore)}%` } as React.CSSProperties}
             >
-              <span className="score-number">{reportData.overallScore}</span>
+              <span className="score-number">{fmtMetric(reportData.overallScore)}</span>
               <span className="score-max">/10</span>
             </div>
             <div className="verdict-container">
@@ -350,12 +450,38 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Technical Accuracy</span>
-                <span className="metric-score">{fmtMetric(reportData.metrics.technicalAccuracy)}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics?.technicalAccuracy)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill green" 
-                  style={{ width: `${Math.min(100, (Number(reportData.metrics.technicalAccuracy) || 0) * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics?.technicalAccuracy) || 0) * 10)}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="metric-card">
+              <div className="metric-header">
+                <span>Depth of Understanding</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics?.depthOfUnderstanding)}/10</span>
+              </div>
+              <div className="progress-bar-bg">
+                <div 
+                  className="progress-bar-fill purple" 
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics?.depthOfUnderstanding) || 0) * 10)}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="metric-card">
+              <div className="metric-header">
+                <span>Problem Solving</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics?.problemSolving)}/10</span>
+              </div>
+              <div className="progress-bar-bg">
+                <div 
+                  className="progress-bar-fill emerald" 
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics?.problemSolving) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -363,12 +489,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Completeness</span>
-                <span className="metric-score">{fmtMetric(reportData.metrics.completeness)}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics?.completeness)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill purple" 
-                  style={{ width: `${Math.min(100, (Number(reportData.metrics.completeness) || 0) * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics?.completeness) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -376,12 +502,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Communication Clarity</span>
-                <span className="metric-score">{fmtMetric(reportData.metrics.communicationClarity)}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics?.communicationClarity)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill blue" 
-                  style={{ width: `${Math.min(100, (Number(reportData.metrics.communicationClarity) || 0) * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics?.communicationClarity) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -389,12 +515,12 @@ const Feedback: React.FC = () => {
             <div className="metric-card">
               <div className="metric-header">
                 <span>Confidence</span>
-                <span className="metric-score">{fmtMetric(reportData.metrics.confidence)}/10</span>
+                <span className="metric-score">{fmtMetric(reportData.metrics?.confidence)}/10</span>
               </div>
               <div className="progress-bar-bg">
                 <div 
                   className="progress-bar-fill emerald" 
-                  style={{ width: `${Math.min(100, (Number(reportData.metrics.confidence) || 0) * 10)}%` }}
+                  style={{ width: `${Math.min(100, (Number(reportData.metrics?.confidence) || 0) * 10)}%` }}
                 />
               </div>
             </div>
@@ -423,7 +549,9 @@ const Feedback: React.FC = () => {
                           +{(q.answerCount ?? 1) - 1} follow-up
                         </span>
                       )}
-                      <span className="q-score-badge">{q.score} / 10</span>
+                      <span className="q-score-badge">
+                        {q.status ? `${q.status.toUpperCase()} · ` : ""}{fmtMetric(q.score)} / 10
+                      </span>
                       {isExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
                     </div>
                   </div>
@@ -433,26 +561,41 @@ const Feedback: React.FC = () => {
                       {/* Candidate Answer */}
                       <div className="answer-box">
                         <h5>Candidate Answer (Transcribed)</h5>
-                        <p>{q.answer}</p>
+                        <p>{q.answer || "No answer captured for this question."}</p>
                       </div>
 
-                      {/* Question-wise Scores: Technical Accuracy, Completeness, Communication Clarity, Confidence */}
+                      {q.feedback && (
+                        <div className="answer-box">
+                          <h5>Detailed Feedback</h5>
+                          <p>{q.feedback}</p>
+                        </div>
+                      )}
+
+                      {/* Question-wise Scores */}
                       <div className="sub-scores-row">
                         <div className="sub-score-item">
                           <span className="sub-score-lbl">Technical Accuracy</span>
-                          <span className="sub-score-val">{q.technicalAccuracy} / 10</span>
+                          <span className="sub-score-val">{fmtMetric(q.technicalAccuracy)} / 10</span>
+                        </div>
+                        <div className="sub-score-item">
+                          <span className="sub-score-lbl">Depth</span>
+                          <span className="sub-score-val">{fmtMetric(q.depthOfUnderstanding)} / 10</span>
+                        </div>
+                        <div className="sub-score-item">
+                          <span className="sub-score-lbl">Problem Solving</span>
+                          <span className="sub-score-val">{fmtMetric(q.problemSolving)} / 10</span>
                         </div>
                         <div className="sub-score-item">
                           <span className="sub-score-lbl">Completeness</span>
-                          <span className="sub-score-val">{q.completeness} / 10</span>
+                          <span className="sub-score-val">{fmtMetric(q.completeness)} / 10</span>
                         </div>
                         <div className="sub-score-item">
                           <span className="sub-score-lbl">Communication Clarity</span>
-                          <span className="sub-score-val">{q.communicationClarity} / 10</span>
+                          <span className="sub-score-val">{fmtMetric(q.communicationClarity)} / 10</span>
                         </div>
                         <div className="sub-score-item">
                           <span className="sub-score-lbl">Confidence</span>
-                          <span className="sub-score-val">{q.confidence} / 10</span>
+                          <span className="sub-score-val">{fmtMetric(q.confidence)} / 10</span>
                         </div>
                       </div>
 
@@ -500,6 +643,24 @@ const Feedback: React.FC = () => {
             })}
           </div>
         </section>
+
+        {/* Improvement Recommendations */}
+        {Array.isArray(reportData.recommendations) && reportData.recommendations.length > 0 && (
+          <section className="qa-section">
+            <h3>
+              <Target size={20} color="#3b82f6" /> Improvement Recommendations
+            </h3>
+            <div className="qa-card expanded">
+              <div className="qa-card-body">
+                <ul>
+                  {reportData.recommendations.map((rec, idx) => (
+                    <li key={idx}>{rec}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Action Callout */}
         <section className="recommendations-callout">

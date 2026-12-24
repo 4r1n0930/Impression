@@ -18,141 +18,371 @@ import AudioCapture from "../audio/AudioCapture";
 import { Mic, MicOff, Video, VideoOff, Monitor, MessageSquare, PhoneOff, Users, Copy, Sparkles, RefreshCw, Check, X } from "lucide-react";
 
 const socket: Socket = io(BACKEND_URL, {
-  auth: { token: localStorage.getItem("token") },
+  autoConnect: false,
+  transports: ["websocket"],
+  auth: { token: localStorage.getItem("token") || "" },
 });
 
-interface SuggestedQuestionItem {
-  type?: string;
-  question: string;
-  source?: string;
+socket.on("connect_error", (err) => {
+  console.error("Socket connect error:", err.message);
+});
+
+let currentSocketToken = "";
+
+function ensureSocketConnected(authToken?: string | null) {
+  const nextToken = authToken || localStorage.getItem("token") || "";
+  if (socket.connected && currentSocketToken !== nextToken) {
+    socket.disconnect();
+  }
+  currentSocketToken = nextToken;
+  socket.auth = { token: nextToken };
+  if (!socket.connected) socket.connect();
 }
 
-const parseSuggestedQuestions = (data: any): SuggestedQuestionItem[] => {
-  if (!data) return [];
-  const raw = Array.isArray(data?.questions) ? data.questions : Array.isArray(data) ? data : [];
-  const items: SuggestedQuestionItem[] = raw
-    .map((q: any) => {
-      if (typeof q === "string") return { type: "PRIMARY", question: q, source: "predefined" };
-      return {
-        type: q.type || q.action || "NEXT",
-        question: q.question || q.suggestedQuestion || String(q),
-        source: q.source,
-      };
-    })
-    .filter((q: SuggestedQuestionItem) => q.question && q.question.trim());
+function disconnectSocket() {
+  currentSocketToken = "";
+  if (socket.connected) socket.disconnect();
+}
 
-  // Ensure 3 slots: 1 primary + 2 followups when available.
-  const primary = items.find((q) => String(q.type).toUpperCase() === "PRIMARY") || items[0];
-  const followups = items.filter((q) => q !== primary).slice(0, 2);
-  const out: SuggestedQuestionItem[] = [];
-  if (primary) out.push(primary);
-  for (const f of followups) out.push(f);
-  // if missing followups, fill with remaining items
-  for (const q of items) {
-    if (out.length >= 3) break;
-    if (!out.includes(q)) out.push(q);
-  }
-  return out.slice(0, 3);
+type QuestionStatus = "suggested" | "active" | "completed" | "dismissed";
+
+interface PaletteQuestionItem {
+  id: string;
+  questionId?: string;
+  type?: string;
+  origin?: "ai_initial" | "interviewer" | "ai_followup" | string;
+  question: string;
+  text?: string;
+  source?: string;
+  status: QuestionStatus;
+  category?: string;
+  ambiguous?: boolean;
+  askedBy?: { speakerName?: string | null; speaker_id?: string | null; speakerId?: string | null } | null;
+  parentQuestionId?: string | null;
+  answerCount?: number;
+}
+
+interface AmbiguityCandidate {
+  questionId: string;
+  utterance_id?: string;
+  speaker_id?: string;
+  speakerName?: string | null;
+  timestamp?: string;
+  text: string;
+  category?: string;
+}
+
+interface AmbiguityState {
+  reason?: string;
+  candidates: AmbiguityCandidate[];
+}
+
+const normalizePaletteItem = (q: any, fallbackIdx = 0): PaletteQuestionItem | null => {
+  if (!q) return null;
+  const text = typeof q === "string" ? q : String(q.question || q.text || q.suggestedQuestion || "").trim();
+  if (!text) return null;
+  const id = String(q.id || q.questionId || `legacy_${fallbackIdx}_${text.slice(0, 16)}`);
+  const type = String(q.type || q.action || "PRIMARY").toUpperCase();
+  const status: QuestionStatus = ["suggested", "active", "completed", "dismissed"].includes(q.status)
+    ? q.status
+    : "suggested";
+  return {
+    id,
+    questionId: id,
+    type,
+    origin: q.origin || (type.includes("FOLLOW") ? "ai_followup" : type === "INTERVIEWER" ? "interviewer" : "ai_initial"),
+    question: text,
+    text,
+    source: q.source,
+    status,
+    category: q.category,
+    ambiguous: Boolean(q.ambiguous),
+    askedBy: q.askedBy || null,
+    parentQuestionId: q.parentQuestionId || null,
+    answerCount: typeof q.answerCount === "number" ? q.answerCount : 0,
+  };
 };
 
-const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string }) => {
+const parseLegacySuggested = (data: any): PaletteQuestionItem[] => {
+  if (!data) return [];
+  const raw = Array.isArray(data?.questions) ? data.questions : Array.isArray(data) ? data : [];
+  return raw
+    .map((q: any, idx: number) => normalizePaletteItem(q, idx))
+    .filter((item: PaletteQuestionItem | null): item is PaletteQuestionItem => Boolean(item));
+};
+
+const InterviewerLayout = ({
+  roomName,
+  name,
+  participantId,
+}: {
+  roomName: string;
+  name: string;
+  participantId?: string | null;
+}) => {
   const navigate = useNavigate();
   const participants = useParticipants();
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled, isScreenShareEnabled } = useLocalParticipant();
   const captureRef = useRef<AudioCapture | null>(null);
+  const seenUtterancesRef = useRef<Set<string>>(new Set());
   const room = useRoomContext();
 
   const cameraTracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }]);
   const screenShareTracks = useTracks([{ source: Track.Source.ScreenShare, withPlaceholder: false }]);
 
-  const [suggestedQuestions, setSuggestedQuestions] = useState<SuggestedQuestionItem[]>([]);
+  const [palette, setPalette] = useState<PaletteQuestionItem[]>([]);
+  const [activeQuestion, setActiveQuestion] = useState<PaletteQuestionItem | null>(null);
+  const [ambiguity, setAmbiguity] = useState<AmbiguityState | null>(null);
+  const [paletteFilter, setPaletteFilter] = useState<"all" | "suggested" | "completed">("all");
   const [isLoadingSuggestions, setIsLoadingSuggestions] = useState<boolean>(false);
-  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showAiDrawer, setShowAiDrawer] = useState<boolean>(false);
+  const [deepgramStatus, setDeepgramStatus] = useState<string>("connecting");
+  const [socketError, setSocketError] = useState<string | null>(null);
+  const [interviewCompleted, setInterviewCompleted] = useState<boolean>(false);
 
   useEffect(() => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const stopCapture = () => {
+      captureRef.current?.stop();
+      captureRef.current = null;
+    };
+
     const startPCM = async () => {
       try {
-        const publication = localParticipant.getTrackPublication(
-          Track.Source.Microphone
-        );
+        if (cancelled) return;
+        const publication = localParticipant.getTrackPublication(Track.Source.Microphone);
+        const localAudioTrack = publication?.track;
+        const mediaTrack = localAudioTrack?.mediaStreamTrack;
 
-        if (!publication) {
-          console.log("Microphone publication not found");
+        if (!publication || !localAudioTrack || !mediaTrack) {
+          retryTimer = setTimeout(startPCM, 500);
           return;
         }
 
-        const localAudioTrack = publication.track;
-
-        if (!localAudioTrack) {
-          console.log("Local audio track not found");
-          return;
-        }
-
-        const mediaTrack = localAudioTrack.mediaStreamTrack;
-
-        if (!mediaTrack) {
-          console.log("MediaStreamTrack not found");
-          return;
-        }
+        if (captureRef.current) return;
 
         const stream = new MediaStream([mediaTrack]);
-
         const capture = new AudioCapture();
         captureRef.current = capture;
 
-        await capture.start(stream, (pcm) => {
+        await capture.start(stream, (pcm, sampleRate) => {
           if (!isMicrophoneEnabled) return;
+          if (!socket.connected) return;
 
           socket.emit("pcm-data", {
             roomName,
             role: "interviewer",
             participantId: localParticipant.identity,
             speakerName: name,
+            sampleRate,
             pcm: Array.from(pcm),
           });
         });
+
+        console.log("PCM capture started (interviewer)", { roomName, sampleRate: 16000 });
       } catch (err) {
-        console.error(err);
+        console.error("PCM capture start error:", err);
+        stopCapture();
+        if (!cancelled) retryTimer = setTimeout(startPCM, 1000);
       }
     };
 
     startPCM();
+    const handleTrackPublished = () => {
+      if (!captureRef.current && !cancelled) void startPCM();
+    };
+    localParticipant.on("trackPublished", handleTrackPublished as any);
 
     return () => {
-      captureRef.current?.stop();
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      localParticipant.off("trackPublished", handleTrackPublished as any);
+      stopCapture();
     };
   }, [localParticipant, isMicrophoneEnabled, roomName, name]);
 
   useEffect(() => {
-    // The backend signals it is about to prompt the next-question agent, so the
-    // panel clears itself instead of swapping content abruptly.
+    const applyPaletteState = (state: any) => {
+      if (!state || !Array.isArray(state.palette)) return;
+      const normalized = state.palette
+        .map((item: any, idx: number) => normalizePaletteItem(item, idx))
+        .filter((x: PaletteQuestionItem | null): x is PaletteQuestionItem => Boolean(x));
+      setPalette(normalized);
+      const active = state.activeQuestion
+        ? normalizePaletteItem(state.activeQuestion)
+        : normalized.find((q: PaletteQuestionItem) => q.status === "active") || null;
+      setActiveQuestion(active);
+      setAmbiguity(state.ambiguity && Array.isArray(state.ambiguity.candidates) ? state.ambiguity : null);
+      if (state.status === "completed") setInterviewCompleted(true);
+      setIsLoadingSuggestions(false);
+    };
+
     const handlePending = () => {
-      setSuggestedQuestions([]);
       setIsLoadingSuggestions(true);
     };
 
-    socket.on("ai-suggestions-pending", handlePending);
+    const handleDeepgramStatus = (data: any) => {
+      if (!data?.status) return;
+      setDeepgramStatus(String(data.status));
+      if (data.status === "error") {
+        console.error("Deepgram error:", data.reason || "unknown");
+      }
+    };
 
-    socket.on("ai-suggested-questions", (data) => {
-      const parsed = parseSuggestedQuestions(data);
-      // Always replace, even with an empty list: keeping stale suggestions after
-      // a failed regeneration makes them look current.
-      setSuggestedQuestions(parsed);
+    const handleTranscriptEvent = (payload: any) => {
+      const uttId = payload?.utterance?.utterance_id;
+      if (!uttId || seenUtterancesRef.current.has(uttId)) return;
+      seenUtterancesRef.current.add(uttId);
+    };
+
+    const handleQuestionActive = (payload: any) => {
+      const normalized = normalizePaletteItem(payload?.question);
+      if (normalized) {
+        setActiveQuestion({ ...normalized, status: "active" });
+        setAmbiguity(null);
+      }
+    };
+
+    const handleQuestionCompleted = (payload: any) => {
+      const completedId = payload?.question?.id || payload?.question?.questionId;
+      if (completedId) {
+        setActiveQuestion((prev) => (prev?.id === completedId ? null : prev));
+      }
+    };
+
+    const handleQuestionIdentified = (payload: any) => {
+      if (payload?.ambiguous && payload?.ambiguity) {
+        setAmbiguity(payload.ambiguity);
+      }
+    };
+
+    const handleFollowupGenerated = (payload: any) => {
+      if (payload?.palette) {
+        applyPaletteState(payload.palette);
+        return;
+      }
+      if (Array.isArray(payload?.followups)) {
+        setPalette((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const additions = payload.followups
+            .map((item: any, idx: number) => normalizePaletteItem(item, idx))
+            .filter((x: PaletteQuestionItem | null): x is PaletteQuestionItem => Boolean(x && !existingIds.has(x.id)));
+          return additions.length ? [...prev, ...additions] : prev;
+        });
+      }
       setIsLoadingSuggestions(false);
-    });
+    };
+
+    const handleSuggestedCompat = (data: any) => {
+      if (data?.palette) {
+        applyPaletteState(data.palette);
+        return;
+      }
+      const parsed = parseLegacySuggested(data);
+      if (parsed.length) {
+        setPalette((prev) => {
+          if (prev.length > 0) return prev;
+          return parsed;
+        });
+      }
+      setIsLoadingSuggestions(false);
+    };
+
+    const handleTranscriptSync = (payload: any) => {
+      if (Array.isArray(payload?.interviewer_transcript)) {
+        for (const u of payload.interviewer_transcript) {
+          if (u?.utterance_id) seenUtterancesRef.current.add(u.utterance_id);
+        }
+      }
+      if (Array.isArray(payload?.interviewee_transcript)) {
+        for (const u of payload.interviewee_transcript) {
+          if (u?.utterance_id) seenUtterancesRef.current.add(u.utterance_id);
+        }
+      }
+      if (payload?.palette) applyPaletteState(payload.palette);
+    };
+
+    const handleInterviewCompleted = () => {
+      setInterviewCompleted(true);
+    };
+
+    const handleReconnect = () => {
+      setSocketError(null);
+      socket.emit("joinMeeting", {
+        roomName,
+        userName: name,
+        role: "interviewer",
+        participantId: participantId || undefined,
+      });
+    };
+
+    const handleConnectError = (err: any) => {
+      setSocketError(err?.message || "Socket connection failed");
+      setDeepgramStatus("error");
+    };
+
+    socket.on("ai-suggestions-pending", handlePending);
+    socket.on("deepgram:status", handleDeepgramStatus);
+    socket.on("deepgram:error", handleDeepgramStatus);
+    socket.on("palette:state", applyPaletteState);
+    socket.on("interviewer:transcript", handleTranscriptEvent);
+    socket.on("interviewee:transcript", handleTranscriptEvent);
+    socket.on("question:identified", handleQuestionIdentified);
+    socket.on("question:active", handleQuestionActive);
+    socket.on("question:completed", handleQuestionCompleted);
+    socket.on("followup:generated", handleFollowupGenerated);
+    socket.on("ai-suggested-questions", handleSuggestedCompat);
+    socket.on("transcript:sync", handleTranscriptSync);
+    socket.on("interview:completed", handleInterviewCompleted);
+    socket.on("connect", handleReconnect);
+    socket.on("connect_error", handleConnectError);
 
     return () => {
       socket.off("ai-suggestions-pending", handlePending);
-      socket.off("ai-suggested-questions");
+      socket.off("deepgram:status", handleDeepgramStatus);
+      socket.off("deepgram:error", handleDeepgramStatus);
+      socket.off("palette:state", applyPaletteState);
+      socket.off("interviewer:transcript", handleTranscriptEvent);
+      socket.off("interviewee:transcript", handleTranscriptEvent);
+      socket.off("question:identified", handleQuestionIdentified);
+      socket.off("question:active", handleQuestionActive);
+      socket.off("question:completed", handleQuestionCompleted);
+      socket.off("followup:generated", handleFollowupGenerated);
+      socket.off("ai-suggested-questions", handleSuggestedCompat);
+      socket.off("transcript:sync", handleTranscriptSync);
+      socket.off("interview:completed", handleInterviewCompleted);
+      socket.off("connect", handleReconnect);
+      socket.off("connect_error", handleConnectError);
     };
-  }, []);
+  }, [roomName, name, participantId]);
 
-  const handleCopyQuestion = (text: string, index: number) => {
+  const handleCopyQuestion = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
-    setCopiedIndex(index);
-    setTimeout(() => setCopiedIndex(null), 2000);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
   };
+
+  const handleSelectQuestion = (questionId: string) => {
+    socket.emit("question:select", { questionId });
+  };
+
+  const handleCompleteQuestion = (questionId: string) => {
+    socket.emit("question:complete", { questionId });
+  };
+
+  const handleDismissQuestion = (questionId: string) => {
+    socket.emit("question:dismiss", { questionId });
+  };
+
+  const suggestedCount = palette.filter((q) => q.status === "suggested").length;
+  const visiblePalette = palette.filter((item) => {
+    if (paletteFilter === "suggested") return item.status === "suggested";
+    if (paletteFilter === "completed") return item.status === "completed" || item.status === "dismissed";
+    return item.status !== "active";
+  });
 
   const isInterviewee = (participant: any) => {
     if (!participant) return false;
@@ -188,8 +418,26 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
 
   const meetingLink = `${window.location.origin}/room/${roomName}`;
 
-  const leaveRoom = () => {
-    socket.emit("leaveMeeting", { roomName, userName: name });
+  const leaveRoom = async () => {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const timer = setTimeout(done, 1500);
+      if (socket.connected) {
+        socket.emit("leaveMeeting", { roomName, userName: name }, () => {
+          clearTimeout(timer);
+          done();
+        });
+      } else {
+        clearTimeout(timer);
+        done();
+      }
+    });
+    disconnectSocket();
     room.disconnect();
     navigate("/gratification");
   };
@@ -251,8 +499,8 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
           >
             <Sparkles size={15} />
             <span>AI Questions</span>
-            {suggestedQuestions.length > 0 && (
-              <span className="ai-count-badge">{suggestedQuestions.length}</span>
+            {suggestedCount > 0 && (
+              <span className="ai-count-badge">{suggestedCount}</span>
             )}
           </button>
 
@@ -314,15 +562,17 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
             </div>
           </div>
 
-          {/* Optional Floating Drawer AI Panel */}
+          {/* Question Palette Drawer */}
           {showAiDrawer && (
             <div className="ai-drawer-overlay">
               <div className="ai-panel drawer-mode">
                 <div className="ai-panel-header">
                   <div className="header-title-group">
                     <Sparkles size={16} />
-                    <h3>AI Suggested Questions</h3>
-                    <span className="optional-badge">OPTIONAL</span>
+                    <h3>Question Palette</h3>
+                    <span className="optional-badge">
+                      {interviewCompleted ? "COMPLETED" : "LIVE"}
+                    </span>
                   </div>
                   <button
                     className="ai-close-btn"
@@ -333,12 +583,79 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
                   </button>
                 </div>
 
+                {/* Authoritative Active Question */}
+                {activeQuestion && (
+                  <div className="question-card active-question-card">
+                    <div className="question-card-header">
+                      <span className="q-status-badge status-active">ACTIVE</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                        <button
+                          className="q-action-btn"
+                          onClick={() => handleCompleteQuestion(activeQuestion.id)}
+                          title="Mark active question completed"
+                        >
+                          <Check size={12} /> Complete
+                        </button>
+                        <button
+                          className="q-action-btn"
+                          onClick={() => handleCopyQuestion(activeQuestion.question, activeQuestion.id)}
+                          title="Copy question"
+                        >
+                          {copiedId === activeQuestion.id ? <Check size={12} /> : <Copy size={12} />}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="question-text">{activeQuestion.question}</p>
+                  </div>
+                )}
+
+                {/* Concurrent Interviewer Ambiguity Alert */}
+                {ambiguity && ambiguity.candidates.length > 1 && (
+                  <div className="ambiguity-alert">
+                    <span className="ambiguity-title">Concurrent questions detected — choose active:</span>
+                    <div className="ambiguity-list">
+                      {ambiguity.candidates.map((cand) => (
+                        <button
+                          key={cand.questionId}
+                          className="ambiguity-option"
+                          onClick={() => handleSelectQuestion(cand.questionId)}
+                        >
+                          <span className="ambiguity-speaker">{cand.speakerName || cand.speaker_id || "Interviewer"}</span>
+                          <span className="ambiguity-text">{cand.text}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Status Filter */}
+                <div className="palette-filter-row">
+                  <button
+                    className={`palette-filter-btn ${paletteFilter === "all" ? "active" : ""}`}
+                    onClick={() => setPaletteFilter("all")}
+                  >
+                    All ({palette.filter((q) => q.status !== "active").length})
+                  </button>
+                  <button
+                    className={`palette-filter-btn ${paletteFilter === "suggested" ? "active" : ""}`}
+                    onClick={() => setPaletteFilter("suggested")}
+                  >
+                    Suggested ({suggestedCount})
+                  </button>
+                  <button
+                    className={`palette-filter-btn ${paletteFilter === "completed" ? "active" : ""}`}
+                    onClick={() => setPaletteFilter("completed")}
+                  >
+                    Done ({palette.filter((q) => q.status === "completed" || q.status === "dismissed").length})
+                  </button>
+                </div>
+
                 <div className="questions-container">
-                  {isLoadingSuggestions ? (
+                  {isLoadingSuggestions && visiblePalette.length === 0 ? (
                     <div className="suggestions-loading-state">
                       <div className="loading-header">
                         <RefreshCw size={14} className="animate-spin" />
-                        <span>Generating question suggestions...</span>
+                        <span>Generating follow-up suggestions...</span>
                       </div>
                       {[0, 1, 2].map((i) => (
                         <div key={i} className="question-card skeleton-card">
@@ -348,61 +665,97 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
                         </div>
                       ))}
                     </div>
-                  ) : suggestedQuestions.length === 0 ? (
+                  ) : visiblePalette.length === 0 ? (
                     <div className="empty-questions-state">
-                      No suggestions available yet. Wait for interviewee responses or click refresh below.
+                      No questions in this view yet. Ask a question or wait for AI follow-ups.
                     </div>
                   ) : (
-                    suggestedQuestions.map((item, index) => (
-                      <div
-                        key={index}
-                        className="question-card"
-                        onClick={() => handleCopyQuestion(item.question, index)}
-                        title="Click to copy question to clipboard"
-                      >
-                        <div className="question-card-header">
-                          <span className="q-badge-num">QUESTION {index + 1}</span>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            {item.type && (
-                              <span className={`q-type-badge ${item.type.includes("FOLLOW") ? "type-followup" : "type-next"}`}>
-                                {item.type.replace("_", " ")}
+                    visiblePalette.map((item) => {
+                      const originLabel =
+                        item.origin === "ai_followup"
+                          ? "FOLLOW UP"
+                          : item.origin === "interviewer"
+                            ? "INTERVIEWER"
+                            : "PRIMARY";
+                      const badgeClass =
+                        item.origin === "ai_followup"
+                          ? "type-followup"
+                          : item.origin === "interviewer"
+                            ? "type-interviewer"
+                            : "type-next";
+                      return (
+                        <div key={item.id} className={`question-card status-${item.status}`}>
+                          <div className="question-card-header">
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                              <span className={`q-type-badge ${badgeClass}`}>{originLabel}</span>
+                              <span className={`q-status-badge status-${item.status}`}>
+                                {item.status.toUpperCase()}
                               </span>
+                            </div>
+                            <button
+                              className="q-action-btn"
+                              onClick={() => handleCopyQuestion(item.question, item.id)}
+                              title="Copy question"
+                            >
+                              {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                            </button>
+                          </div>
+                          <p className="question-text">{item.question}</p>
+                          <div className="q-card-actions">
+                            {item.status !== "active" && (
+                              <button
+                                className="q-action-btn primary"
+                                onClick={() => handleSelectQuestion(item.id)}
+                              >
+                                Set Active
+                              </button>
                             )}
-                            {copiedIndex === index ? (
-                              <span className="copied-tag">
-                                <Check size={12} /> Copied
-                              </span>
-                            ) : (
-                              <Copy size={12} className="copy-icon" />
+                            {item.status !== "completed" && (
+                              <button
+                                className="q-action-btn"
+                                onClick={() => handleCompleteQuestion(item.id)}
+                              >
+                                Complete
+                              </button>
+                            )}
+                            {item.status !== "dismissed" && (
+                              <button
+                                className="q-action-btn danger"
+                                onClick={() => handleDismissQuestion(item.id)}
+                              >
+                                Dismiss
+                              </button>
                             )}
                           </div>
                         </div>
-                        <p className="question-text">{item.question}</p>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
-                <button
-                  className="refresh-btn"
-                  disabled={isLoadingSuggestions}
-                  onClick={() => {
-                    setIsLoadingSuggestions(true);
-                    socket.emit("refresh-suggestions", { roomName });
-                  }}
-                >
-                  <RefreshCw size={15} className={isLoadingSuggestions ? "animate-spin" : ""} />
-                  {isLoadingSuggestions ? "Generating..." : "Refresh Suggestions"}
-                </button>
-                <button
-                  className="refresh-btn"
-                  onClick={() => {
-                    socket.emit("endInterview", { roomName });
-                  }}
-                  title="Finalize transcript and enable report generation"
-                >
-                  End Interview
-                </button>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <button
+                    className="refresh-btn"
+                    disabled={isLoadingSuggestions || interviewCompleted}
+                    onClick={() => {
+                      setIsLoadingSuggestions(true);
+                      socket.emit("refresh-suggestions", { roomName });
+                    }}
+                  >
+                    <RefreshCw size={15} className={isLoadingSuggestions ? "animate-spin" : ""} />
+                    {isLoadingSuggestions ? "Generating..." : "Refresh Follow-ups"}
+                  </button>
+                  <button
+                    className="refresh-btn end-interview-btn"
+                    disabled={interviewCompleted}
+                    onClick={() => {
+                      socket.emit("endInterview", { roomName });
+                    }}
+                    title="Finalize dual transcripts and enable post-interview feedback report"
+                  >
+                    {interviewCompleted ? "Interview Completed" : "End Interview"}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -410,6 +763,21 @@ const InterviewerLayout = ({ roomName, name }: { roomName: string; name: string 
       </main>
 
       <footer className="room-footer">
+        <div
+          className="dg-status"
+          title={
+            socketError
+              ? `Transcription socket error: ${socketError}`
+              : deepgramStatus === "open"
+                ? "Deepgram connected"
+                : `Deepgram: ${deepgramStatus}`
+          }
+        >
+          <span className={`dg-dot ${socketError || deepgramStatus === "error" ? "err" : deepgramStatus === "open" ? "ok" : "warn"}`} />
+          <span className="dg-label">
+            {socketError ? `STT ERR: ${socketError}` : `STT ${deepgramStatus}`}
+          </span>
+        </div>
         <div className="floating-dock">
           <button
             className={"control-btn" + (isMicrophoneEnabled ? " active" : " inactive")}
@@ -456,6 +824,7 @@ const InterviewRoom = () => {
   const navigate = useNavigate();
 
   const [token, setToken] = useState<string | null>(null);
+  const [participantId, setParticipantId] = useState<string | null>(null);
   const [livekitUrl, setLivekitUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [userName, setUserName] = useState("");
@@ -485,13 +854,21 @@ const InterviewRoom = () => {
     }
   }, []);
 
+  const roomNameRef = useRef(roomName);
+  const userNameRef = useRef(userName);
+  roomNameRef.current = roomName;
+  userNameRef.current = userName;
+
   useEffect(() => {
     return () => {
-      if (roomName && userName) {
-        socket.emit("leaveMeeting", { roomName, userName });
+      if (socket.connected) {
+        if (roomNameRef.current && userNameRef.current) {
+          socket.emit("leaveMeeting", { roomName: roomNameRef.current, userName: userNameRef.current });
+        }
+        disconnectSocket();
       }
     };
-  }, [roomName, userName]);
+  }, []);
 
   const handleJoin = async () => {
     if (!userName.trim() || !roomName) return;
@@ -518,10 +895,16 @@ const InterviewRoom = () => {
         { headers }
       );
 
+      const roomSocketToken = res.data.socketToken || jwtToken || "";
+      const resolvedParticipantId = res.data.participantId || undefined;
+      setParticipantId(resolvedParticipantId || null);
+
+      ensureSocketConnected(roomSocketToken);
       socket.emit("joinMeeting", {
         roomName,
         userName: userName,
         role: "interviewer",
+        participantId: resolvedParticipantId,
       });
 
       setToken(res.data.token);
@@ -620,7 +1003,7 @@ const InterviewRoom = () => {
       data-lk-theme="default"
       className="livekit-container"
     >
-      <InterviewerLayout roomName={roomName || ""} name={userName} />
+      <InterviewerLayout roomName={roomName || ""} name={userName} participantId={participantId} />
     </LiveKitRoom>
   );
 };

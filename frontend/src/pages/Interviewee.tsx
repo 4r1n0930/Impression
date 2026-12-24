@@ -19,10 +19,41 @@ import AudioCapture from "../audio/AudioCapture";
 import { Mic, MicOff, Video, VideoOff, Monitor, MessageSquare, PhoneOff, Users, Copy, Check, HelpCircle } from "lucide-react";
 
 const socket: Socket = io(BACKEND_URL, {
-  auth: { token: localStorage.getItem("token") },
+  autoConnect: false,
+  transports: ["websocket"],
+  auth: { token: localStorage.getItem("token") || "" },
 });
 
-const IntervieweeLayout = ({ roomName, name }: { roomName: string; name: string }) => {
+socket.on("connect_error", (err) => {
+  console.error("Socket connect error:", err.message);
+});
+
+let currentSocketToken = "";
+
+function ensureSocketConnected(authToken?: string | null) {
+  const nextToken = authToken || localStorage.getItem("token") || "";
+  if (socket.connected && currentSocketToken !== nextToken) {
+    socket.disconnect();
+  }
+  currentSocketToken = nextToken;
+  socket.auth = { token: nextToken };
+  if (!socket.connected) socket.connect();
+}
+
+function disconnectSocket() {
+  currentSocketToken = "";
+  if (socket.connected) socket.disconnect();
+}
+
+const IntervieweeLayout = ({
+  roomName,
+  name,
+  participantId,
+}: {
+  roomName: string;
+  name: string;
+  participantId?: string | null;
+}) => {
   const navigate = useNavigate();
   const participants = useParticipants();
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled, isScreenShareEnabled } = useLocalParticipant();
@@ -32,79 +63,127 @@ const IntervieweeLayout = ({ roomName, name }: { roomName: string; name: string 
   const captureRef = useRef<AudioCapture | null>(null);
 
   const [currentQuestion, setCurrentQuestion] = useState<string | null>(null);
+  const [currentQuestionId, setCurrentQuestionId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Audio PCM capture setup
   useEffect(() => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const stopCapture = () => {
+      captureRef.current?.stop();
+      captureRef.current = null;
+    };
+
     const startPCM = async () => {
       try {
-        const publication = localParticipant.getTrackPublication(
-          Track.Source.Microphone
-        );
+        if (cancelled) return;
+        const publication = localParticipant.getTrackPublication(Track.Source.Microphone);
+        const localAudioTrack = publication?.track;
+        const mediaTrack = localAudioTrack?.mediaStreamTrack;
 
-        if (!publication) {
-          console.log("Microphone publication not found");
+        if (!publication || !localAudioTrack || !mediaTrack) {
+          retryTimer = setTimeout(startPCM, 500);
           return;
         }
 
-        const localAudioTrack = publication.track;
-
-        if (!localAudioTrack) {
-          console.log("Local audio track not found");
-          return;
-        }
-
-        const mediaTrack = localAudioTrack.mediaStreamTrack;
-
-        if (!mediaTrack) {
-          console.log("MediaStreamTrack not found");
-          return;
-        }
+        if (captureRef.current) return;
 
         const stream = new MediaStream([mediaTrack]);
-
         const capture = new AudioCapture();
         captureRef.current = capture;
 
-        await capture.start(stream, (pcm) => {
+        await capture.start(stream, (pcm, sampleRate) => {
           if (!isMicrophoneEnabled) return;
+          if (!socket.connected) return;
 
           socket.emit("pcm-data", {
             roomName,
             role: "interviewee",
             participantId: localParticipant.identity,
             speakerName: name,
+            sampleRate,
             pcm: Array.from(pcm),
           });
         });
+
+        console.log("PCM capture started (interviewee)", { roomName, sampleRate: 16000 });
       } catch (err) {
         console.error("PCM Capture Error:", err);
+        stopCapture();
+        if (!cancelled) retryTimer = setTimeout(startPCM, 1000);
       }
     };
 
     startPCM();
+    const handleTrackPublished = () => {
+      if (!captureRef.current && !cancelled) void startPCM();
+    };
+    localParticipant.on("trackPublished", handleTrackPublished as any);
 
     return () => {
-      captureRef.current?.stop();
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      localParticipant.off("trackPublished", handleTrackPublished as any);
+      stopCapture();
     };
   }, [localParticipant, isMicrophoneEnabled, roomName, name]);
 
-  // Socket event listener for Question
+  // Socket event listeners for authoritative active question & interview completion
   useEffect(() => {
-    socket.on("question:detected", (data: any) => {
-      if (data && data.question) {
-        setCurrentQuestion(data.question);
+    const handleQuestionActive = (data: any) => {
+      const q = data?.question;
+      if (typeof q === "string") {
+        setCurrentQuestion(q);
+        setCurrentQuestionId(data?.questionId || null);
+      } else if (q && (q.text || q.question)) {
+        setCurrentQuestion(q.text || q.question);
+        setCurrentQuestionId(q.id || q.questionId || null);
       }
-    });
-    socket.on("interview:ended", () => {
-      // no-op for now; report can be viewed after end
-    });
+    };
+
+    const handleQuestionCompleted = (data: any) => {
+      const completedId = data?.question?.id || data?.question?.questionId;
+      setCurrentQuestion((prev) => {
+        if (!completedId || !currentQuestionId || completedId === currentQuestionId) {
+          setCurrentQuestionId(null);
+          return null;
+        }
+        return prev;
+      });
+    };
+
+    const handleInterviewCompleted = () => {
+      setCurrentQuestion(null);
+      setCurrentQuestionId(null);
+    };
+
+    const handleReconnect = () => {
+      socket.emit("joinMeeting", {
+        roomName,
+        userName: name,
+        role: "interviewee",
+        participantId: participantId || undefined,
+      });
+    };
+
+    socket.on("question:active", handleQuestionActive);
+    socket.on("question:detected", handleQuestionActive);
+    socket.on("question:completed", handleQuestionCompleted);
+    socket.on("interview:completed", handleInterviewCompleted);
+    socket.on("interview:ended", handleInterviewCompleted);
+    socket.on("connect", handleReconnect);
 
     return () => {
-      socket.off("question:detected");
-      socket.off("interview:ended");
+      socket.off("question:active", handleQuestionActive);
+      socket.off("question:detected", handleQuestionActive);
+      socket.off("question:completed", handleQuestionCompleted);
+      socket.off("interview:completed", handleInterviewCompleted);
+      socket.off("interview:ended", handleInterviewCompleted);
+      socket.off("connect", handleReconnect);
     };
-  }, []);
+  }, [roomName, name, currentQuestionId]);
 
   const interviewerTracks = cameraTracks.filter((t: any) => !t.participant.isLocal);
   const localTrack = cameraTracks.find((t: any) => t.participant.isLocal);
@@ -116,8 +195,26 @@ const IntervieweeLayout = ({ roomName, name }: { roomName: string; name: string 
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const leaveRoom = () => {
-    socket.emit("leaveMeeting", { roomName, userName: name });
+  const leaveRoom = async () => {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const timer = setTimeout(done, 1500);
+      if (socket.connected) {
+        socket.emit("leaveMeeting", { roomName, userName: name }, () => {
+          clearTimeout(timer);
+          done();
+        });
+      } else {
+        clearTimeout(timer);
+        done();
+      }
+    });
+    disconnectSocket();
     room.disconnect();
     navigate(`/feedback/${encodeURIComponent(roomName)}`);
   };
@@ -265,6 +362,7 @@ const Interviewee = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [token, setToken] = useState<string | null>(null);
+  const [participantId, setParticipantId] = useState<string | null>(null);
   const [livekitUrl, setLivekitUrl] = useState("");
   const [error, setError] = useState("");
   const [isJoining, setIsJoining] = useState(false);
@@ -337,11 +435,17 @@ const Interviewee = () => {
         { headers }
       );
 
+      const roomSocketToken = res.data.socketToken || jwtToken || "";
+      const resolvedParticipantId = res.data.participantId || undefined;
+      setParticipantId(resolvedParticipantId || null);
+
+      ensureSocketConnected(roomSocketToken);
       socket.emit("joinMeeting", {
         roomName,
         userName: uName,
         email: uEmail,
-        role: "interviewee"
+        role: "interviewee",
+        participantId: resolvedParticipantId,
       });
 
       setToken(res.data.token);
@@ -358,13 +462,21 @@ const Interviewee = () => {
     handleJoinDirect(name, email, password);
   };
 
+  const roomNameRef = useRef(roomName);
+  const nameRef = useRef(name);
+  roomNameRef.current = roomName;
+  nameRef.current = name;
+
   useEffect(() => {
     return () => {
-      if (roomName && name) {
-        socket.emit("leaveMeeting", { roomName, userName: name });
+      if (socket.connected) {
+        if (roomNameRef.current && nameRef.current) {
+          socket.emit("leaveMeeting", { roomName: roomNameRef.current, userName: nameRef.current });
+        }
+        disconnectSocket();
       }
     };
-  }, [roomName, name]);
+  }, []);
 
   if (roomStatus === "loading") {
     return (
@@ -444,7 +556,7 @@ const Interviewee = () => {
       data-lk-theme="default"
       className="livekit-container"
     >
-      <IntervieweeLayout roomName={roomName || ""} name={name} />
+      <IntervieweeLayout roomName={roomName || ""} name={name} participantId={participantId} />
     </LiveKitRoom>
   );
 };

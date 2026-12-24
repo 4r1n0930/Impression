@@ -18,6 +18,12 @@ export const auth = async (req, res, next) => {
       process.env.JWT_SECRET
     );
 
+    if (decoded?.type === "room_socket") {
+      return res.status(401).json({
+        message: "Room socket token cannot access REST endpoints",
+      });
+    }
+
     const user = await User.findById(decoded.userId);
 
     if (!user) {

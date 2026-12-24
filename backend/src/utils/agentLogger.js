@@ -1,8 +1,8 @@
 const TAGS = {
   PIPELINE: "PIPELINE",
   QUESTION: "QUESTION",
-  EVALUATION: "EVALUATION",
-  NEXTQ: "NEXTQ",
+  FOLLOWUP: "FOLLOWUP",
+  NEXTQ: "FOLLOWUP",
   FEEDBACK: "FEEDBACK",
 };
 
@@ -18,7 +18,7 @@ function useColor() {
 const COLORS = {
   PIPELINE: "90",
   QUESTION: "36",
-  EVALUATION: "32",
+  FOLLOWUP: "35",
   NEXTQ: "35",
   FEEDBACK: "33",
 };
