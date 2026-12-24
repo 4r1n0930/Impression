@@ -5,6 +5,7 @@ import livekitService from "../services/livekitService.js";
 import { decrypt } from "../utils/cryptoUtils.js";
 import { generateToken } from "../utils/auth.js";
 import jwt from "jsonwebtoken";
+import { randomUUID } from "node:crypto";
 
 const router = express.Router();
 
@@ -150,6 +151,18 @@ router.post("/token", async (req, res) => {
       },
       "6h"
     );
+    const practiceToken = room.roomType === "impromptu"
+      ? jwt.sign(
+        {
+          scope: "impromptu-room",
+          roomName: room.name,
+          guestId: randomUUID(),
+          name,
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: "2h" }
+      )
+      : undefined;
 
     res.json({
       token,
@@ -157,6 +170,7 @@ router.post("/token", async (req, res) => {
       role,
       participantId: identity,
       livekitUrl,
+      practiceToken,
     });
   } catch (error) {
     console.error("Video room token error:", error);

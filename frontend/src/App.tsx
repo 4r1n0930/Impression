@@ -9,6 +9,7 @@ const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const RoomConfig = lazy(() => import('./pages/RoomConfig'));
+const PracticeRoom = lazy(() => import('./pages/PracticeRoom'));
 const InterviewRoom = lazy(() => import('./pages/InterviewRoom'));
 const Interviewee = lazy(() => import('./pages/Interviewee'));
 const Feedback = lazy(() => import('./pages/Feedback'));
@@ -58,6 +59,10 @@ const App: React.FC = () => {
           <Route 
             path="/room/:roomName" 
             element={<InterviewRoom />} 
+          />
+          <Route
+            path="/practice/:roomName"
+            element={<PracticeRoom />}
           />
           <Route 
             path="/interviewee/:roomName" 
