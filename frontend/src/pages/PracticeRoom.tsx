@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import {
@@ -13,7 +13,7 @@ import "@livekit/components-styles";
 import { io, type Socket } from "socket.io-client";
 import { BACKEND_URL } from "../config";
 import "../style/PracticeRoom.css";
-import { Camera, CameraOff, Check, Copy, Mic, MicOff, PhoneOff, Users } from "lucide-react";
+import { Camera, CameraOff, Check, Copy, Mic, MicOff, PhoneOff, RefreshCw, Users } from "lucide-react";
 
 interface PracticeSpeaker {
   userId: string;
@@ -22,7 +22,7 @@ interface PracticeSpeaker {
 }
 
 interface PracticeState {
-  phase: "waiting" | "preparing" | "answering" | "complete";
+  phase: "waiting" | "choosing" | "preparing" | "answering" | "complete";
   speaker?: PracticeSpeaker;
   topic?: { text: string; category: string; difficulty: string };
   prepSeconds?: number;
@@ -85,6 +85,8 @@ const PracticeRoomView = ({
   setDifficulty,
   error,
   onClaimTurn,
+  onSwitchTopic,
+  onStartPreparation,
   onSkipPhase,
   onLeave,
 }: {
@@ -102,6 +104,8 @@ const PracticeRoomView = ({
   setDifficulty: (value: string) => void;
   error: string;
   onClaimTurn: () => void;
+  onSwitchTopic: () => void;
+  onStartPreparation: () => void;
   onSkipPhase: () => void;
   onLeave: () => void;
 }) => {
@@ -112,7 +116,8 @@ const PracticeRoomView = ({
   const [now, setNow] = useState(0);
   const inviteUrl = `${window.location.origin}/practice/${encodeURIComponent(roomName)}`;
   const isMyTurn = practice.speaker?.socketId === socket.id;
-  const isActive = practice.phase === "preparing" || practice.phase === "answering";
+  const isActive = practice.phase === "choosing" || practice.phase === "preparing" || practice.phase === "answering";
+  const isTimed = practice.phase === "preparing" || practice.phase === "answering";
   const secondsLeft = practice.phaseEndsAt
     ? now === 0
       ? 0
@@ -120,10 +125,10 @@ const PracticeRoomView = ({
     : 0;
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isTimed) return;
     const intervalId = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(intervalId);
-  }, [isActive, practice.phaseEndsAt]);
+  }, [isTimed, practice.phaseEndsAt]);
 
   const copyInvite = async () => {
     try {
@@ -180,14 +185,23 @@ const PracticeRoomView = ({
             <span className="practice-phase-label">
               {practice.phase === "preparing" && "Prepare"}
               {practice.phase === "answering" && "Your answer"}
+              {practice.phase === "choosing" && "Choose your topic"}
               {practice.phase === "complete" && "Turn complete"}
               {practice.phase === "waiting" && "Ready"}
             </span>
             <strong>
-              {isActive ? (now === 0 ? "--:--" : formatClock(secondsLeft)) : practice.phase === "complete" ? "Done" : "--:--"}
+              {practice.phase === "choosing"
+                ? "Ready?"
+                : isTimed
+                  ? (now === 0 ? "--:--" : formatClock(secondsLeft))
+                  : practice.phase === "complete" ? "Done" : "--:--"}
             </strong>
             {practice.speaker && isActive && (
-              <span className="practice-speaker-label">{practice.speaker.userName} is taking this turn</span>
+              <span className="practice-speaker-label">
+                {practice.phase === "choosing"
+                  ? `${practice.speaker.userName} is choosing a topic`
+                  : `${practice.speaker.userName} is taking this turn`}
+              </span>
             )}
           </div>
 
@@ -224,7 +238,17 @@ const PracticeRoomView = ({
                 </button>
               </>
             )}
-            {isActive && isMyTurn && (
+            {practice.phase === "choosing" && isMyTurn && (
+              <>
+                <button className="practice-secondary-button" onClick={onSwitchTopic}>
+                  <RefreshCw size={16} /> Switch topic
+                </button>
+                <button className="practice-primary-button" onClick={onStartPreparation}>
+                  Start preparation
+                </button>
+              </>
+            )}
+            {(practice.phase === "preparing" || practice.phase === "answering") && isMyTurn && (
               <button className="practice-primary-button" onClick={onSkipPhase}>
                 {practice.phase === "preparing" ? "Start answering now" : "Finish my turn"}
               </button>
@@ -423,6 +447,16 @@ const PracticeRoom = () => {
     socket.emit("practice:claim-turn", { prepSeconds, answerSeconds, interests, difficulty });
   };
 
+  const switchTopic = () => {
+    setError("");
+    socket.emit("practice:switch-topic");
+  };
+
+  const startPreparation = () => {
+    setError("");
+    socket.emit("practice:start-preparation");
+  };
+
   const skipPhase = () => {
     setError("");
     socket.emit("practice:skip-phase");
@@ -497,6 +531,8 @@ const PracticeRoom = () => {
         setDifficulty={setDifficulty}
         error={error}
         onClaimTurn={claimTurn}
+        onSwitchTopic={switchTopic}
+        onStartPreparation={startPreparation}
         onSkipPhase={skipPhase}
         onLeave={leaveRoom}
       />

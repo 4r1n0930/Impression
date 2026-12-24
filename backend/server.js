@@ -660,15 +660,48 @@ io.on("connection", (socket) => {
       { userId: socket.userId, socketId: socket.id, userName: user.userName },
       data?.prepSeconds,
       data?.answerSeconds,
-      { interests: data?.interests, difficulty: data?.difficulty },
-      io
+      { interests: data?.interests, difficulty: data?.difficulty }
     );
     if (!state) {
       const current = impromptuRoomService.getState(roomName);
-      const message = current.phase === "preparing" || current.phase === "answering"
+      const message = current.phase === "choosing" || current.phase === "preparing" || current.phase === "answering"
         ? "Another participant is currently taking a turn."
         : "No topics match those interests and difficulty. Try different filters.";
       socket.emit("practice:error", { message });
+      return;
+    }
+    io.to(roomName).emit("practice:state", state);
+  });
+
+  socket.on("practice:switch-topic", () => {
+    const roomName = socket.roomName;
+    const users = roomName ? activeUsers.get(roomName) : null;
+    if (!socket.isPracticeRoom || !users?.some((user) => user.socketId === socket.id)) {
+      socket.emit("practice:error", { message: "Join an Impromptu room before switching topics." });
+      return;
+    }
+
+    const state = impromptuRoomService.switchTopic(roomName, socket.id);
+    if (!state) {
+      socket.emit("practice:error", {
+        message: "You can switch topics before preparation starts, if at least two matching topics are available.",
+      });
+      return;
+    }
+    io.to(roomName).emit("practice:state", state);
+  });
+
+  socket.on("practice:start-preparation", () => {
+    const roomName = socket.roomName;
+    const users = roomName ? activeUsers.get(roomName) : null;
+    if (!socket.isPracticeRoom || !users?.some((user) => user.socketId === socket.id)) {
+      socket.emit("practice:error", { message: "Join an Impromptu room before starting preparation." });
+      return;
+    }
+
+    const state = impromptuRoomService.startPreparation(roomName, socket.id, io);
+    if (!state) {
+      socket.emit("practice:error", { message: "Only the participant taking this turn can start preparation." });
       return;
     }
     io.to(roomName).emit("practice:state", state);
