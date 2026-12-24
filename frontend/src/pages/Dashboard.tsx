@@ -4,8 +4,24 @@ import axios from 'axios';
 import { BACKEND_URL } from "../config";
 import '../style/Dashboard.css';
 
+interface LatestInterview {
+  roomName: string;
+  overallScore: number | null;
+  verdict?: string;
+  status?: string;
+  interviewDate?: string;
+  createdAt?: string;
+}
+
+function formatScore(score: number | null | undefined): string {
+  if (score === null || score === undefined) return "N/A";
+  const value = Number(score);
+  return Number.isFinite(value) ? `${value.toFixed(1)} / 10` : "N/A";
+}
+
 const Dashboard = () => {
   const [user, setUser] = useState<any>(null);
+  const [latestInterview, setLatestInterview] = useState<LatestInterview | null>(null);
   const [loading, setLoading] = useState(true);
   const [showMenu, setShowMenu] = useState(false);
 
@@ -21,6 +37,7 @@ const Dashboard = () => {
           }
         });
         setUser(res.data.user);
+        setLatestInterview(res.data.latestInterview || null);
       } catch (err) {
         console.error('Failed to fetch dashboard data', err);
       } finally {
@@ -130,7 +147,25 @@ const Dashboard = () => {
 
           <div className="recent-card">
             <h3>Recent Activity</h3>
-            <p>No impressions yet. Create your first impression.</p>
+            {latestInterview ? (
+              <Link
+                to={`/feedback/${encodeURIComponent(latestInterview.roomName)}`}
+                className="latest-interview-card"
+              >
+                <div className="latest-interview-info">
+                  <span className="latest-interview-room">{latestInterview.roomName}</span>
+                  {latestInterview.interviewDate && (
+                    <span className="latest-interview-date">{latestInterview.interviewDate}</span>
+                  )}
+                </div>
+                <div className="latest-interview-score">
+                  <span className="score-label">Evaluation Score</span>
+                  <span className="score-value">{formatScore(latestInterview.overallScore)}</span>
+                </div>
+              </Link>
+            ) : (
+              <p>No impressions yet. Create your first impression.</p>
+            )}
           </div>
         </div>
       </main>
