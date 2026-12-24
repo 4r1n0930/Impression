@@ -17,6 +17,8 @@ import { createDeepgramConnection } from "./src/services/deepgramService.js";
 import transcriptService from "./src/services/transcriptService.js";
 import { verifyToken } from "./src/utils/auth.js";
 import { primeApiKey } from "./src/services/geminiKeyService.js";
+import Room from "./src/models/Room.js";
+import impromptuRoomService from "./src/services/ImpromptuRoomService.js";
 
 const deepgramConnections = new Map();
 
@@ -45,14 +47,37 @@ const activeUsers = new Map(); // roomName -> [{ socketId, userId, userName, ema
 
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
-  if (!token) return next(new Error("Authentication required"));
+  if (token) {
+    try {
+      const decoded = verifyToken(token);
+      socket.userId = decoded.userId;
+      socket.userEmail = decoded.email;
+      return next();
+    } catch (err) {
+      return next(new Error("Invalid or expired token"));
+    }
+  }
+
+  const practiceToken = socket.handshake.auth?.practiceToken;
+  if (!practiceToken) return next(new Error("Authentication required"));
   try {
-    const decoded = verifyToken(token);
-    socket.userId = decoded.userId;
-    socket.userEmail = decoded.email;
+    const decoded = verifyToken(practiceToken);
+    if (
+      decoded.scope !== "impromptu-room" ||
+      typeof decoded.roomName !== "string" ||
+      typeof decoded.guestId !== "string" ||
+      typeof decoded.name !== "string"
+    ) {
+      return next(new Error("Invalid practice room access"));
+    }
+    socket.userId = `guest:${decoded.guestId}`;
+    socket.userEmail = null;
+    socket.practiceRoomName = decoded.roomName;
+    socket.practiceName = decoded.name;
+    socket.isPracticeGuest = true;
     return next();
   } catch (err) {
-    return next(new Error("Invalid or expired token"));
+    return next(new Error("Invalid or expired practice room access"));
   }
 });
 
@@ -121,25 +146,51 @@ io.on("connection", (socket) => {
   socket.on("joinMeeting", async (data) => {
     const { roomName, userName, email, role, participantId, roleProfile } = data || {};
     const userId = socket.userId;
-    if (!userId) {
+    if (!userId || !roomName || !userName) {
       socket.emit("error", { message: "Authentication required to join a room." });
       return;
     }
 
-    await primeApiKey(userId);
+    const isPracticeRoom = String(role || "").toLowerCase() === "practice";
+    if (
+      socket.isPracticeGuest &&
+      (!isPracticeRoom || socket.practiceRoomName !== roomName || socket.practiceName !== userName)
+    ) {
+      socket.emit("error", { message: "This guest link is not valid for that room or name." });
+      return;
+    }
+    if (isPracticeRoom) {
+      let room;
+      try {
+        room = await Room.findOne({ name: roomName }).select("roomType").lean();
+      } catch (error) {
+        console.error("Could not verify Impromptu room:", error);
+        socket.emit("error", { message: "Could not verify this practice room." });
+        return;
+      }
+      if (!room || room.roomType !== "impromptu") {
+        socket.emit("error", { message: "This is not an Impromptu practice room." });
+        return;
+      }
+    } else {
+      await primeApiKey(userId);
+    }
 
     socket.join(roomName);
     socket.roomName = roomName;
     socket.role = role;
     socket.participantId = participantId || null;
+    socket.isPracticeRoom = isPracticeRoom;
 
     const normalizedRole = String(role || "").toUpperCase();
-    interviewController.initSession(
-      roomName,
-      normalizedRole === "INTERVIEWEE" ? userId : null,
-      typeof roleProfile === "string" ? roleProfile : "general"
-    );
-    if (roleProfile) interviewController.setRoleProfile(roomName, roleProfile);
+    if (!isPracticeRoom) {
+      interviewController.initSession(
+        roomName,
+        normalizedRole === "INTERVIEWEE" ? userId : null,
+        typeof roleProfile === "string" ? roleProfile : "general"
+      );
+      if (roleProfile) interviewController.setRoleProfile(roomName, roleProfile);
+    }
 
     if (!activeUsers.has(roomName)) activeUsers.set(roomName, []);
     const roomUsers = activeUsers.get(roomName);
@@ -148,7 +199,7 @@ io.on("connection", (socket) => {
     if (existingIdx !== -1) roomUsers[existingIdx] = userRecord;
     else roomUsers.push(userRecord);
 
-    connectDeepgram(roomName, role, userId, participantId);
+    if (!isPracticeRoom) connectDeepgram(roomName, role, userId, participantId);
 
     const usersInRoom = activeUsers.get(roomName);
     io.to(roomName).emit("userJoined", {
@@ -157,6 +208,8 @@ io.on("connection", (socket) => {
       totalUsers: usersInRoom.length,
       users: usersInRoom,
     });
+
+    if (isPracticeRoom) socket.emit("practice:state", impromptuRoomService.getState(roomName));
 
     // Send initial 3-slot suggestions (1 primary + follow-up slots). No LLM unless active question exists.
     if (normalizedRole === "INTERVIEWER") {
@@ -171,6 +224,7 @@ io.on("connection", (socket) => {
 
   // Manual interviewer transcript input (if used) goes through same pipeline.
   socket.on("interviewer:transcript", async ({ roomName, transcript }) => {
+    if (socket.isPracticeRoom) return;
     const handlers = makeHandlers(roomName);
     await handlers.onInterviewerFinal(String(transcript || ""), {
       speakerId: socket.id,
@@ -184,6 +238,7 @@ io.on("connection", (socket) => {
 
   socket.on("pcm-data", (data) => {
     try {
+      if (socket.isPracticeRoom) return;
       if (!data || !data.pcm) return;
       let connection = deepgramConnections.get(socket.id);
       if (!connection) {
@@ -205,7 +260,49 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("practice:claim-turn", (data = {}) => {
+    const roomName = socket.roomName;
+    const users = roomName ? activeUsers.get(roomName) : null;
+    const isMember = Boolean(users?.some((user) => user.socketId === socket.id));
+    if (!socket.isPracticeRoom || !isMember) {
+      socket.emit("practice:error", { message: "Join an Impromptu room before starting a turn." });
+      return;
+    }
+
+    const user = users.find((entry) => entry.socketId === socket.id);
+    const state = impromptuRoomService.claimTurn(
+      roomName,
+      { userId: socket.userId, socketId: socket.id, userName: user.userName },
+      data?.prepSeconds,
+      data?.answerSeconds,
+      { interests: data?.interests, difficulty: data?.difficulty },
+      io
+    );
+    if (!state) {
+      const current = impromptuRoomService.getState(roomName);
+      const message = current.phase === "preparing" || current.phase === "answering"
+        ? "Another participant is currently taking a turn."
+        : "No topics match those interests and difficulty. Try different filters.";
+      socket.emit("practice:error", { message });
+      return;
+    }
+    io.to(roomName).emit("practice:state", state);
+  });
+
+  socket.on("practice:skip-phase", () => {
+    const roomName = socket.roomName;
+    const users = roomName ? activeUsers.get(roomName) : null;
+    if (!socket.isPracticeRoom || !users?.some((user) => user.socketId === socket.id)) return;
+    const state = impromptuRoomService.skipPhase(roomName, socket.userId, io);
+    if (!state) {
+      socket.emit("practice:error", { message: "Only the participant taking this turn can advance it." });
+      return;
+    }
+    io.to(roomName).emit("practice:state", state);
+  });
+
   socket.on("refresh-suggestions", async ({ roomName }) => {
+    if (socket.isPracticeRoom) return;
     try {
       io.to(roomName).emit("ai-suggestions-pending", { roomName });
       const suggestions = await interviewController.refreshSuggestions(roomName, socket.userId);
@@ -216,6 +313,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("endInterview", async ({ roomName }) => {
+    if (socket.isPracticeRoom) return;
     try {
       const targetRoom = roomName || socket.roomName;
       if (!targetRoom) return;
@@ -248,6 +346,11 @@ io.on("connection", (socket) => {
       if (index > -1) {
         users.splice(index, 1);
         console.log(`${userName || "User"} left room: ${targetRoom}`);
+        const sameUserStillPresent = users.some((user) => user.userId === socket.userId);
+        if (socket.isPracticeRoom && !sameUserStillPresent) {
+          const practiceState = impromptuRoomService.participantLeft(targetRoom, socket.userId);
+          if (practiceState) io.to(targetRoom).emit("practice:state", practiceState);
+        }
 
         io.to(targetRoom).emit("userLeft", {
           userName,
@@ -257,6 +360,7 @@ io.on("connection", (socket) => {
 
         if (users.length === 0) {
           activeUsers.delete(targetRoom);
+          impromptuRoomService.removeRoom(targetRoom);
           console.log(` Room ${targetRoom} is now empty, removed from tracking`);
         } else {
           console.log(` Room ${targetRoom} now has ${users.length} users`);
@@ -268,6 +372,7 @@ io.on("connection", (socket) => {
         }
       }
     }
+    if (targetRoom) socket.leave(targetRoom);
   });
 
   socket.on("disconnect", async () => {
@@ -295,9 +400,17 @@ io.on("connection", (socket) => {
       if (index > -1) {
         const userName = users[index].userName;
         users.splice(index, 1);
+        const sameUserStillPresent = users.some((user) => user.userId === socket.userId);
+        if (socket.isPracticeRoom && !sameUserStillPresent) {
+          const practiceState = impromptuRoomService.participantLeft(roomName, socket.userId);
+          if (practiceState) io.to(roomName).emit("practice:state", practiceState);
+        }
         console.log(`${userName} disconnected from room: ${roomName}`);
         io.to(roomName).emit("userLeft", { userName, totalUsers: users.length, users });
-        if (users.length === 0) activeUsers.delete(roomName);
+        if (users.length === 0) {
+          activeUsers.delete(roomName);
+          impromptuRoomService.removeRoom(roomName);
+        }
       }
     }
   });

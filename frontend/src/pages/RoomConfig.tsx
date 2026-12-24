@@ -9,6 +9,7 @@ const RoomConfig: React.FC = () => {
 
   const [roomName, setRoomName] = useState("");
   const [maxInterviewers, setMaxInterviewers] = useState(1);
+  const [roomType, setRoomType] = useState<"interview" | "impromptu">("interview");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -36,16 +37,25 @@ const RoomConfig: React.FC = () => {
       const token = localStorage.getItem("token");
       const res = await axios.post(
         `${BACKEND_URL}/rooms`,
-        { roomName: nameToUse, maxInterviewers, password },
+        { roomName: nameToUse, maxInterviewers, password, roomType },
         { headers: { Authorization: `Bearer ${token}` } }
       );
       const createdRoomName = res.data.room.name;
 
-      navigate(`/interviewee/${encodeURIComponent(createdRoomName)}`, {
+      navigate(
+        roomType === "impromptu"
+          ? `/practice/${encodeURIComponent(createdRoomName)}`
+          : `/interviewee/${encodeURIComponent(createdRoomName)}`,
+        {
         state: { password },
-      });
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Failed to create room");
+        }
+      );
+    } catch (err: unknown) {
+      setError(
+        axios.isAxiosError<{ message?: string }>(err)
+          ? err.response?.data?.message || "Failed to create room"
+          : "Failed to create room"
+      );
     } finally {
       setLoading(false);
     }
@@ -54,13 +64,37 @@ const RoomConfig: React.FC = () => {
   return (
     <div className="room-config-container">
       <div className="room-config-card">
-        <h2>Create Interview Room</h2>
+        <h2>Create Room</h2>
 
         <form onSubmit={handleSubmit} className="room-config-form">
 
+          <div className="form-group">
+            <label>Room Feature</label>
+            <div className="room-type-options" role="group" aria-label="Room feature">
+              <button
+                type="button"
+                className={`room-type-option ${roomType === "interview" ? "selected" : ""}`}
+                aria-pressed={roomType === "interview"}
+                onClick={() => setRoomType("interview")}
+              >
+                <strong>Interview</strong>
+                <span>AI-assisted mock interview</span>
+              </button>
+              <button
+                type="button"
+                className={`room-type-option ${roomType === "impromptu" ? "selected" : ""}`}
+                aria-pressed={roomType === "impromptu"}
+                onClick={() => setRoomType("impromptu")}
+              >
+                <strong>Impromptu</strong>
+                <span>Take turns answering random topics</span>
+              </button>
+            </div>
+          </div>
+
           {/* Room Name */}
           <div className="form-group">
-            <label>Interview Room Name</label>
+            <label>{roomType === "impromptu" ? "Practice Room Name" : "Interview Room Name"}</label>
             <input
               type="text"
               className="form-input"
@@ -72,7 +106,7 @@ const RoomConfig: React.FC = () => {
 
           {/* Max Interviewers */}
           <div className="form-group">
-            <label>Maximum Interviewers</label>
+            <label>{roomType === "impromptu" ? "Maximum Participants" : "Maximum Interviewers"}</label>
 
             <div className="participant-control">
               <button
@@ -99,7 +133,9 @@ const RoomConfig: React.FC = () => {
             </div>
 
             <span className="help-text">
-              Candidate is not included in this count.
+              {roomType === "impromptu"
+                ? "Includes you and everyone joining the practice room."
+                : "Candidate is not included in this count."}
             </span>
           </div>
 
@@ -123,7 +159,7 @@ const RoomConfig: React.FC = () => {
             className="submit-button"
             disabled={loading}
           >
-            {loading ? "Creating..." : "Create Room"}
+            {loading ? "Creating..." : roomType === "impromptu" ? "Create Impromptu Room" : "Create Interview Room"}
           </button>
 
         </form>

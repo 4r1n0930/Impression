@@ -14,6 +14,11 @@ const roomSchema = new mongoose.Schema(
       min: 1,
       max: 10,
     },
+    roomType: {
+      type: String,
+      enum: ["interview", "impromptu"],
+      default: "interview",
+    },
     password: {
       type: String,
       required: true,
