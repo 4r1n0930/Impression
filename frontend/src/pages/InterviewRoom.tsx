@@ -400,7 +400,7 @@ const InterviewerLayout = ({
     try {
       const meta = JSON.parse(participant.metadata || "{}");
       if (meta.role === "INTERVIEWEE" || meta.role === "interviewee") return true;
-    } catch (e) {
+    } catch {
       // ignore
     }
     return false;
@@ -521,6 +521,15 @@ const InterviewerLayout = ({
       gradientTo: "#FF5E62",
       isOff: showChat,
       onClick: () => setShowChat((prev) => !prev),
+    },
+    {
+      id: "ai-palette",
+      title: showAiDrawer ? "Hide AI" : "AI Palette",
+      icon: <Sparkles size={20} />,
+      gradientFrom: "#8b5cf6",
+      gradientTo: "#ec4899",
+      isOff: !showAiDrawer,
+      onClick: () => setShowAiDrawer((prev) => !prev),
     },
     {
       id: "end-call",
@@ -836,42 +845,6 @@ const InterviewerLayout = ({
             {socketError ? `STT ERR: ${socketError}` : `STT ${deepgramStatus}`}
           </span>
         </div>
-        <div className="floating-dock">
-          <button
-            className={"control-btn" + (isMicrophoneEnabled ? " active" : " inactive")}
-            onClick={toggleMic}
-            title={isMicrophoneEnabled ? "Mute" : "Unmute"}
-          >
-            {isMicrophoneEnabled ? <Mic size={20} /> : <MicOff size={20} />}
-          </button>
-          <button
-            className={"control-btn" + (isCameraEnabled ? " active" : " inactive")}
-            onClick={toggleCam}
-            title={isCameraEnabled ? "Camera Off" : "Camera On"}
-          >
-            {isCameraEnabled ? <Video size={20} /> : <VideoOff size={20} />}
-          </button>
-          <button
-            className={"control-btn" + (isScreenShareEnabled ? " screen-active" : " active")}
-            onClick={toggleScreenShare}
-            title={isScreenShareEnabled ? "Stop Sharing" : "Share Screen"}
-          >
-            <Monitor size={20} />
-          </button>
-          <button
-            className={`control-btn ai-toggle ${showAiDrawer ? "ai-active" : ""}`}
-            onClick={() => setShowAiDrawer(!showAiDrawer)}
-            title="Optional AI Suggested Questions"
-          >
-            <Sparkles size={20} />
-          </button>
-          <button className="control-btn chat" title="Chat">
-            <MessageSquare size={20} />
-          </button>
-          <button className="control-btn leave" onClick={leaveRoom} title="Leave">
-            <PhoneOff size={20} />
-          </button>
-        </div>
         <GradientMenu items={controlItems} />
       </footer>
     </div>
@@ -886,7 +859,17 @@ const InterviewRoom = () => {
   const [participantId, setParticipantId] = useState<string | null>(null);
   const [livekitUrl, setLivekitUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [userName, setUserName] = useState("");
+  const [userName, setUserName] = useState(() => {
+    const storedUserStr = localStorage.getItem("user");
+    if (!storedUserStr) return "";
+    try {
+      const storedUser = JSON.parse(storedUserStr);
+      return storedUser.name || storedUser.email?.split("@")[0] || "";
+    } catch (e) {
+      console.error("Error parsing stored user:", e);
+      return "";
+    }
+  });
   const [password, setPassword] = useState("");
   const [isJoining, setIsJoining] = useState(false);
   const [roomStatus, setRoomStatus] = useState<"loading" | "valid" | "invalid">("loading");
@@ -899,24 +882,13 @@ const InterviewRoom = () => {
       .catch(() => setRoomStatus("invalid"));
   }, [roomName]);
 
-  useEffect(() => {
-    const storedUserStr = localStorage.getItem("user");
-    if (storedUserStr) {
-      try {
-        const storedUser = JSON.parse(storedUserStr);
-        if (storedUser.name || storedUser.email) {
-          setUserName(storedUser.name || storedUser.email.split("@")[0]);
-        }
-      } catch (e) {
-        console.error("Error parsing stored user:", e);
-      }
-    }
-  }, []);
-
   const roomNameRef = useRef(roomName);
   const userNameRef = useRef(userName);
-  roomNameRef.current = roomName;
-  userNameRef.current = userName;
+
+  useEffect(() => {
+    roomNameRef.current = roomName;
+    userNameRef.current = userName;
+  }, [roomName, userName]);
 
   useEffect(() => {
     return () => {
