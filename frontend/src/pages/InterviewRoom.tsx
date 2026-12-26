@@ -2,6 +2,8 @@ import { useEffect, useState, useRef } from "react";
 import {
   LiveKitRoom,
   ParticipantTile,
+  RoomAudioRenderer,
+  StartAudio,
   useTracks,
   useParticipants,
   useLocalParticipant,
@@ -1049,6 +1051,11 @@ const InterviewRoom = () => {
       className="livekit-container"
     >
       <InterviewerLayout roomName={roomName || ""} name={userName} participantId={participantId} />
+      <RoomAudioRenderer />
+      <StartAudio
+        label="Click to enable audio"
+        style={{ position: "fixed", top: "76px", left: "50%", transform: "translateX(-50%)", zIndex: 100 }}
+      />
     </LiveKitRoom>
   );
 };

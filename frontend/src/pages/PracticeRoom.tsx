@@ -4,6 +4,8 @@ import axios from "axios";
 import {
   LiveKitRoom,
   ParticipantTile,
+  RoomAudioRenderer,
+  StartAudio,
   useLocalParticipant,
   useParticipants,
   useTracks,
@@ -546,6 +548,11 @@ const PracticeRoom = () => {
         onStartPreparation={startPreparation}
         onSkipPhase={skipPhase}
         onLeave={leaveRoom}
+      />
+      <RoomAudioRenderer />
+      <StartAudio
+        label="Click to enable audio"
+        style={{ position: "fixed", top: "76px", left: "50%", transform: "translateX(-50%)", zIndex: 100 }}
       />
     </LiveKitRoom>
   );
