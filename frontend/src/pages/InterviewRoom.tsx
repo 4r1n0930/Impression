@@ -15,6 +15,7 @@ import { BACKEND_URL } from "../config";
 import "../style/InterviewRoom.css";
 import { io, type Socket } from "socket.io-client";
 import AudioCapture from "../audio/AudioCapture";
+import InterviewChat from "../components/InterviewChat";
 import { Users, Copy, Sparkles, RefreshCw, Check, X } from "lucide-react";
 import GradientMenu, { type ControlItem } from "../components/GradientMenu";
 import {
@@ -520,7 +521,10 @@ const InterviewerLayout = ({
       gradientFrom: "#FF9966",
       gradientTo: "#FF5E62",
       isOff: showChat,
-      onClick: () => setShowChat((prev) => !prev),
+      onClick: () => {
+        setShowAiDrawer(false);
+        setShowChat((prev) => !prev);
+      },
     },
     {
       id: "ai-palette",
@@ -561,7 +565,10 @@ const InterviewerLayout = ({
         <div className="header-right">
           <button
             className={`ai-trigger-btn ${showAiDrawer ? "active" : ""}`}
-            onClick={() => setShowAiDrawer(!showAiDrawer)}
+            onClick={() => {
+              setShowChat(false);
+              setShowAiDrawer((prev) => !prev);
+            }}
             title="Toggle Optional AI Suggested Questions"
           >
             <Sparkles size={15} />
@@ -826,6 +833,13 @@ const InterviewerLayout = ({
               </div>
             </div>
           )}
+          <InterviewChat
+            socket={socket}
+            roomName={roomName}
+            participantId={participantId || localParticipant.identity}
+            isOpen={showChat}
+            onClose={() => setShowChat(false)}
+          />
         </div>
       </main>
 

@@ -13,6 +13,7 @@ import "@livekit/components-styles";
 import { io, type Socket } from "socket.io-client";
 import { BACKEND_URL } from "../config";
 import "../style/PracticeRoom.css";
+import PracticeFeedback from "../components/PracticeFeedback";
 import { Camera, CameraOff, Check, Copy, Mic, MicOff, PhoneOff, RefreshCw, Users } from "lucide-react";
 
 interface PracticeSpeaker {
@@ -23,6 +24,7 @@ interface PracticeSpeaker {
 
 interface PracticeState {
   phase: "waiting" | "choosing" | "preparing" | "answering" | "complete";
+  turnId?: string;
   speaker?: PracticeSpeaker;
   topic?: { text: string; category: string; difficulty: string };
   prepSeconds?: number;
@@ -115,7 +117,8 @@ const PracticeRoomView = ({
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(0);
   const inviteUrl = `${window.location.origin}/practice/${encodeURIComponent(roomName)}`;
-  const isMyTurn = practice.speaker?.socketId === socket.id;
+  const currentUser = users.find((user) => user.socketId === socket.id);
+  const isMyTurn = Boolean(currentUser && practice.speaker?.userId === currentUser.userId);
   const isActive = practice.phase === "choosing" || practice.phase === "preparing" || practice.phase === "answering";
   const isTimed = practice.phase === "preparing" || practice.phase === "answering";
   const secondsLeft = practice.phaseEndsAt
@@ -281,6 +284,14 @@ const PracticeRoomView = ({
               </div>
             </details>
           )}
+          <PracticeFeedback
+            socket={socket}
+            turnId={practice.turnId}
+            phase={practice.phase}
+            speakerName={practice.speaker?.userName}
+            topic={practice.topic?.text}
+            isSpeaker={isMyTurn}
+          />
         </section>
 
         <aside className="practice-people">

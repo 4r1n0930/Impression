@@ -3,6 +3,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import dns from 'node:dns';
 import http from "http";
+import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import interviewRoutes from "./src/routes/interviewRoutes.js";
 import connectDB from "./src/config/db.js";
@@ -18,11 +19,13 @@ import transcriptService from "./src/services/transcriptService.js";
 import { verifyToken } from "./src/utils/auth.js";
 import { primeApiKey } from "./src/services/geminiKeyService.js";
 import Room from "./src/models/Room.js";
+import PracticeReview from "./src/models/PracticeReview.js";
 import impromptuRoomService from "./src/services/ImpromptuRoomService.js";
 
 const deepgramConnections = new Map();
 const deepgramReconnectTimers = new Map();
 const deepgramReconnectAttempts = new Map();
+const roomChatHistory = new Map();
 
 dotenv.config();
 const ai = new GoogleGenAI({
@@ -453,6 +456,7 @@ io.on("connection", (socket) => {
     else roomUsers.push(userRecord);
 
     if (!isPracticeRoom) connectDeepgram(roomName, normalizedRole, userId, resolvedParticipantId);
+    if (!isPracticeRoom) socket.emit("chat:history", roomChatHistory.get(roomName) || []);
 
     const usersInRoom = activeUsers.get(roomName);
     io.to(roomName).emit("userJoined", {
@@ -498,6 +502,47 @@ io.on("connection", (socket) => {
         console.error("Error sending initial AI suggestions on join:", err);
       }
     }
+  });
+
+  const sendChatHistory = () => {
+    const roomName = socket.roomName;
+    if (!roomName || socket.isPracticeRoom || !socket.rooms.has(roomName)) return;
+    socket.emit("chat:history", roomChatHistory.get(roomName) || []);
+  };
+
+  socket.on("chat:history:request", sendChatHistory);
+
+  socket.on("chat:send", (payload = {}, acknowledge) => {
+    const respond = typeof acknowledge === "function" ? acknowledge : () => {};
+    const roomName = socket.roomName;
+    if (!roomName || socket.isPracticeRoom || !socket.rooms.has(roomName)) {
+      respond({ ok: false, error: "Join an interview room before sending a message." });
+      return;
+    }
+
+    const text = typeof payload?.text === "string" ? payload.text.trim() : "";
+    if (!text) {
+      respond({ ok: false, error: "Message cannot be empty." });
+      return;
+    }
+    if (text.length > 2000) {
+      respond({ ok: false, error: "Messages must be 2000 characters or fewer." });
+      return;
+    }
+
+    const message = {
+      id: randomUUID(),
+      text,
+      senderName: socket.userName || "Participant",
+      role: socket.role,
+      participantId: socket.participantId || null,
+      sentAt: new Date().toISOString(),
+    };
+    const history = roomChatHistory.get(roomName) || [];
+    history.push(message);
+    roomChatHistory.set(roomName, history.slice(-100));
+    io.to(roomName).emit("chat:message", message);
+    respond({ ok: true });
   });
 
   // Manual interviewer transcript input (authorized interviewers only) goes through same dual-transcript pipeline.
@@ -673,6 +718,121 @@ io.on("connection", (socket) => {
     io.to(roomName).emit("practice:state", state);
   });
 
+  const isPracticeRoomMember = (roomName) => Boolean(
+    socket.isPracticeRoom &&
+    roomName &&
+    socket.rooms.has(roomName) &&
+    activeUsers.get(roomName)?.some((user) => user.socketId === socket.id)
+  );
+
+  const serializePracticeReview = (review) => ({
+    id: String(review._id),
+    turnId: review.turnId,
+    reviewerName: review.reviewerName,
+    ratings: review.ratings,
+    comment: review.comment,
+    submittedAt: review.updatedAt || review.createdAt,
+  });
+
+  socket.on("practice:reviews:request", async () => {
+    const roomName = socket.roomName;
+    if (!isPracticeRoomMember(roomName)) return;
+    const state = impromptuRoomService.getState(roomName);
+    if (!state.turnId || !state.speaker) return;
+
+    try {
+      if (state.speaker.userId === socket.userId) {
+        const reviews = await PracticeReview.find({ roomName, turnId: state.turnId })
+          .sort({ createdAt: 1 })
+          .lean();
+        socket.emit("practice:review:list", {
+          turnId: state.turnId,
+          reviews: reviews.map(serializePracticeReview),
+        });
+      } else if (state.phase === "complete") {
+        const review = await PracticeReview.findOne({
+          roomName,
+          turnId: state.turnId,
+          reviewerUserId: socket.userId,
+        }).lean();
+        socket.emit("practice:review:mine", {
+          turnId: state.turnId,
+          review: review ? {
+            ratings: review.ratings,
+            comment: review.comment,
+          } : null,
+        });
+      }
+    } catch (error) {
+      console.error("Could not load Impromptu reviews:", error);
+      socket.emit("practice:error", { message: "Could not load turn reviews." });
+    }
+  });
+
+  socket.on("practice:review:submit", async (payload = {}, acknowledge) => {
+    const respond = typeof acknowledge === "function" ? acknowledge : () => {};
+    const roomName = socket.roomName;
+    if (!isPracticeRoomMember(roomName)) {
+      respond({ ok: false, error: "Join an Impromptu room before submitting a review." });
+      return;
+    }
+
+    const state = impromptuRoomService.getState(roomName);
+    if (
+      state.phase !== "complete" ||
+      !state.turnId ||
+      !state.speaker ||
+      payload?.turnId !== state.turnId
+    ) {
+      respond({ ok: false, error: "This turn is no longer accepting reviews." });
+      return;
+    }
+    if (state.speaker.userId === socket.userId) {
+      respond({ ok: false, error: "You cannot review your own turn." });
+      return;
+    }
+
+    const ratings = payload?.ratings;
+    const criteria = ["clarity", "confidence", "content", "pacing"];
+    if (!ratings || criteria.some((criterion) => !Number.isInteger(ratings[criterion]) || ratings[criterion] < 1 || ratings[criterion] > 5)) {
+      respond({ ok: false, error: "Rate each category from 1 to 5." });
+      return;
+    }
+    const comment = typeof payload?.comment === "string" ? payload.comment.trim() : "";
+    if (comment.length > 500) {
+      respond({ ok: false, error: "Comments must be 500 characters or fewer." });
+      return;
+    }
+
+    try {
+      const review = await PracticeReview.findOneAndUpdate(
+        { roomName, turnId: state.turnId, reviewerUserId: socket.userId },
+        {
+          $set: {
+            speakerUserId: state.speaker.userId,
+            speakerName: state.speaker.userName,
+            topic: state.topic?.text || "",
+            reviewerName: socket.userName || "Participant",
+            ratings,
+            comment,
+          },
+        },
+        { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+      );
+      const reviewPayload = serializePracticeReview(review);
+      const speakerStillInRoom = activeUsers.get(roomName)?.some(
+        (user) => user.socketId === state.speaker.socketId && user.userId === state.speaker.userId
+      );
+      if (speakerStillInRoom) {
+        io.to(state.speaker.socketId).emit("practice:review:new", reviewPayload);
+      }
+      respond({ ok: true });
+    } catch (error) {
+      console.error("Could not save Impromptu review:", error);
+      respond({ ok: false, error: "Could not save your review. Please try again." });
+    }
+  });
+
   socket.on("practice:switch-topic", () => {
     const roomName = socket.roomName;
     const users = roomName ? activeUsers.get(roomName) : null;
@@ -824,6 +984,7 @@ io.on("connection", (socket) => {
 
           if (users.length === 0) {
             activeUsers.delete(targetRoom);
+            roomChatHistory.delete(targetRoom);
             impromptuRoomService.removeRoom(targetRoom);
             console.log(` Room ${targetRoom} is now empty, removed from tracking`);
           } else {
@@ -887,6 +1048,7 @@ io.on("connection", (socket) => {
         io.to(roomName).emit("userLeft", { userName, totalUsers: users.length, users });
         if (users.length === 0) {
           activeUsers.delete(roomName);
+          roomChatHistory.delete(roomName);
           impromptuRoomService.removeRoom(roomName);
         }
       }
