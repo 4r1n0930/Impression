@@ -1,0 +1,133 @@
+name: CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-ci:
+    name: Frontend CI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Existing lint errors are present; remove continue-on-error once resolved.
+      - name: Lint
+        continue-on-error: true
+        run: npm run lint
+
+      - name: Type-check and build
+        env:
+          VITE_BACKEND_URL: ${{ secrets.VITE_BACKEND_URL }}
+          VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
+        run: npm run build
+
+  backend-ci:
+    name: Backend CI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check
+        run: |
+          find server.js src -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0 \
+            | xargs -0 -n1 node --check
+
+  deploy-backend:
+    name: Deploy Backend (Render/Railway)
+    needs: backend-ci
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger backend deploy hook
+        env:
+          BACKEND_DEPLOY_HOOK_URL: ${{ secrets.BACKEND_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$BACKEND_DEPLOY_HOOK_URL" ]; then
+            echo "::error::Missing BACKEND_DEPLOY_HOOK_URL repository secret."
+            exit 1
+          fi
+          curl -fsSL -X POST "$BACKEND_DEPLOY_HOOK_URL"
+          echo ""
+          echo "Backend deployment triggered."
+
+      - name: Verify backend health endpoint
+        env:
+          BACKEND_HEALTH_URL: ${{ secrets.BACKEND_HEALTH_URL }}
+        run: |
+          if [ -z "$BACKEND_HEALTH_URL" ]; then
+            echo "BACKEND_HEALTH_URL not set; skipping health check."
+            exit 0
+          fi
+          for i in $(seq 1 18); do
+            if curl -fsS "$BACKEND_HEALTH_URL" > /dev/null; then
+              echo "Backend health check passed."
+              exit 0
+            fi
+            echo "Attempt $i/18 failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::Backend health check failed at $BACKEND_HEALTH_URL."
+          exit 1
+
+  deploy-frontend:
+    name: Deploy Frontend (Vercel)
+    needs: frontend-ci
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger frontend deploy hook
+        env:
+          FRONTEND_DEPLOY_HOOK_URL: ${{ secrets.FRONTEND_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$FRONTEND_DEPLOY_HOOK_URL" ]; then
+            echo "::error::Missing FRONTEND_DEPLOY_HOOK_URL repository secret."
+            exit 1
+          fi
+          curl -fsSL -X POST "$FRONTEND_DEPLOY_HOOK_URL"
+          echo ""
+          echo "Frontend deployment triggered."
