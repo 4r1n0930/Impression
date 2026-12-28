@@ -10,17 +10,17 @@ export const socket = io(BACKEND_URL, {
 
 // Debug listeners to show socket events in browser console
 socket.on("connect", () => {
-  console.log("✅ Socket Connected - ID:", socket.id);
+  console.log(" Socket Connected - ID:", socket.id);
 });
 
 socket.on("disconnect", () => {
-  console.log("❌ Socket Disconnected");
+  console.log(" Socket Disconnected");
 });
 
 socket.on("connect_error", (error) => {
-  console.error("❌ Socket Connection Error:", error);
+  console.error(" Socket Connection Error:", error);
 });
 
 socket.on("welcome", (message) => {
-  console.log("📨 Welcome Message:", message);
+  console.log(" Welcome Message:", message);
 });
