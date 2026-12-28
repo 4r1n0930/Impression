@@ -18,6 +18,7 @@ import { BACKEND_URL } from "../config";
 import "../style/Interviewee.css";
 import "../style/InterviewRoom.css";
 import AudioCapture from "../audio/AudioCapture";
+import InterviewChat from "../components/InterviewChat";
 import { Users, Copy, Check, HelpCircle } from "lucide-react";
 import GradientMenu, { type ControlItem } from "../components/GradientMenu";
 import {
@@ -375,6 +376,13 @@ const IntervieweeLayout = ({
             <p className="banner-question-text">{currentQuestion}</p>
           </div>
         )}
+        <InterviewChat
+          socket={socket}
+          roomName={roomName}
+          participantId={participantId || localParticipant.identity}
+          isOpen={showChat}
+          onClose={() => setShowChat(false)}
+        />
       </main>
 
       <footer className="room-footer">

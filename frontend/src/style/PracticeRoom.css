@@ -179,6 +179,182 @@
   accent-color: #fff;
 }
 
+.practice-feedback {
+  width: min(700px, 100%);
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  background: #09090b;
+  text-align: left;
+}
+
+.practice-feedback-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.practice-feedback-heading h2 {
+  margin: 3px 0;
+  font-size: 16px;
+}
+
+.practice-feedback-heading p,
+.practice-feedback-empty {
+  margin: 0;
+  color: #a1a1aa;
+  font-size: 12px;
+}
+
+.practice-feedback-eyebrow {
+  color: #a1a1aa;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.practice-feedback-topic {
+  max-width: 600px;
+  margin-top: 6px !important;
+  line-height: 1.45;
+}
+
+.practice-feedback-average {
+  color: #86efac;
+  font-size: 22px;
+}
+
+.practice-feedback-average span {
+  color: #a1a1aa;
+  font-size: 12px;
+}
+
+.practice-rating-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.practice-rating-field {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.practice-rating-field legend {
+  margin-bottom: 7px;
+  color: #d4d4d8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.practice-rating-options {
+  display: flex;
+  gap: 5px;
+}
+
+.practice-rating-options button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: #d4d4d8;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: #18181b;
+  cursor: pointer;
+}
+
+.practice-rating-options button.selected {
+  color: #09090b;
+  border-color: #86efac;
+  background: #86efac;
+  font-weight: 700;
+}
+
+.practice-review-comment {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+  color: #d4d4d8;
+  font-size: 12px;
+  text-align: left;
+}
+
+.practice-review-comment textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 9px 10px;
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: #111114;
+  font: inherit;
+  font-size: 13px;
+}
+
+.practice-review-submit {
+  margin-top: 12px;
+}
+
+.practice-review-saved {
+  margin: 8px 0 0;
+  color: #86efac;
+  font-size: 12px;
+}
+
+.practice-review-list {
+  display: grid;
+  max-height: 270px;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.practice-review-card {
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: #111114;
+}
+
+.practice-review-card > header {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 9px;
+  color: #f4f4f5;
+  font-size: 12px;
+}
+
+.practice-review-card time {
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+.practice-review-scores {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+.practice-review-scores strong {
+  color: #86efac;
+}
+
+.practice-review-card p {
+  margin: 9px 0 0;
+  color: #d4d4d8;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .practice-turn-controls label,
 .practice-join-card label {
   display: grid;
@@ -351,6 +527,10 @@
   .practice-stage {
     min-height: 400px;
     padding: 18px;
+  }
+
+  .practice-rating-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .practice-people {
