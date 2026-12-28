@@ -1,10 +1,25 @@
 import roomService from "../services/RoomService.js";
 import Room from "../models/Room.js";
+import {
+  ELEVATOR_CATEGORIES,
+  ELEVATOR_DIFFICULTIES,
+  ELEVATOR_DURATIONS,
+  ELEVATOR_ROUNDS,
+} from "../constants/elevator.js";
 
 class RoomController {
   async createRoom(req, res) {
     try {
-      const { roomName, maxInterviewers, password, roomType = "interview" } = req.body;
+      const {
+        roomName,
+        maxInterviewers,
+        password,
+        roomType = "interview",
+        pitchCategory = "Random Category",
+        difficulty = "Intermediate",
+        speakingDuration = 60,
+        rounds = 1,
+      } = req.body;
 
       if (!password) {
         return res.status(400).json({ message: "Meeting password is required" });
@@ -14,8 +29,30 @@ class RoomController {
         return res.status(400).json({ message: "maxInterviewers must be between 1 and 10" });
       }
 
-      if (!["interview", "impromptu"].includes(roomType)) {
-        return res.status(400).json({ message: "roomType must be interview or impromptu" });
+      if (!["interview", "impromptu", "elevator"].includes(roomType)) {
+        return res.status(400).json({ message: "roomType must be interview, impromptu or elevator" });
+      }
+
+      let elevatorConfig = null;
+      if (roomType === "elevator") {
+        if (!ELEVATOR_CATEGORIES.includes(pitchCategory)) {
+          return res.status(400).json({ message: "Invalid pitch category" });
+        }
+        if (!ELEVATOR_DIFFICULTIES.includes(difficulty)) {
+          return res.status(400).json({ message: "Invalid difficulty level" });
+        }
+        if (!ELEVATOR_DURATIONS.includes(Number(speakingDuration))) {
+          return res.status(400).json({ message: "Invalid speaking duration" });
+        }
+        if (!ELEVATOR_ROUNDS.includes(Number(rounds))) {
+          return res.status(400).json({ message: "Invalid number of rounds" });
+        }
+        elevatorConfig = {
+          pitchCategory,
+          difficulty,
+          speakingDuration: Number(speakingDuration),
+          rounds: Number(rounds),
+        };
       }
 
       const room = await roomService.createRoom({
@@ -24,6 +61,7 @@ class RoomController {
         password,
         creator: req.user._id,
         roomType,
+        elevatorConfig,
       });
 
       res.status(201).json({
@@ -52,6 +90,7 @@ class RoomController {
           creator: room.creator,
           createdAt: room.createdAt,
           roomType: room.roomType,
+          ...(room.roomType === "elevator" ? { elevatorConfig: room.elevatorConfig } : {}),
         },
       });
     } catch (error) {

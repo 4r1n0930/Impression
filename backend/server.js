@@ -21,6 +21,10 @@ import { primeApiKey } from "./src/services/geminiKeyService.js";
 import Room from "./src/models/Room.js";
 import PracticeReview from "./src/models/PracticeReview.js";
 import impromptuRoomService from "./src/services/ImpromptuRoomService.js";
+import elevatorRoutes from "./src/routes/elevatorRoutes.js";
+import { decodeElevatorToken } from "./src/middleware/elevatorAuth.js";
+import { deriveElevatorIdentity } from "./src/utils/elevatorIdentity.js";
+import { registerElevatorSocketHandlers } from "./src/socket/elevatorSocket.js";
 
 const deepgramConnections = new Map();
 const deepgramReconnectTimers = new Map();
@@ -78,6 +82,22 @@ io.use((socket, next) => {
     }
   }
 
+  const elevatorToken = socket.handshake.auth?.elevatorToken;
+  if (elevatorToken) {
+    try {
+      const decoded = decodeElevatorToken(elevatorToken);
+      socket.isElevatorRoom = true;
+      socket.elevatorRoomName = decoded.roomName;
+      socket.elevatorClaims = decoded;
+      socket.elevatorIdentity = deriveElevatorIdentity(decoded);
+      socket.userId = socket.elevatorIdentity.userId;
+      socket.userEmail = null;
+      return next();
+    } catch (err) {
+      return next(new Error("Invalid or expired elevator room access"));
+    }
+  }
+
   const practiceToken = socket.handshake.auth?.practiceToken;
   if (!practiceToken) return next(new Error("Authentication required"));
   try {
@@ -104,6 +124,7 @@ io.use((socket, next) => {
 
 io.on("connection", (socket) => {
   console.log(" User Connected:", socket.id);
+  if (socket.isElevatorRoom) registerElevatorSocketHandlers(socket, io);
 
   const emitQuestionEvents = (roomName, res) => {
     if (!res || res.type === "EMPTY" || res.type === "DUPLICATE") return;
@@ -638,7 +659,7 @@ io.on("connection", (socket) => {
 
   socket.on("pcm-data", (data) => {
     try {
-      if (socket.isPracticeRoom) return;
+      if (socket.isElevatorRoom || socket.isPracticeRoom) return;
       if (!data || !data.pcm) return;
       const pcmArray = Array.isArray(data.pcm)
         ? data.pcm
@@ -1010,6 +1031,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", async () => {
+    if (socket.isElevatorRoom) return;
     console.log("User Disconnected:", socket.id);
 
     // Flush only this socket's own buffers (do NOT resurrect cleared/completed rooms).
@@ -1134,6 +1156,7 @@ app.use("/dashboard", dashboardRoutes);
 app.use("/api", apiRoutes);
 app.use("/interview", interviewRoutes);
 app.use("/rooms", roomRoutes);
+app.use("/elevator", elevatorRoutes);
 
 process.on("uncaughtException", (err) => {
   console.error("UNCAUGHT EXCEPTION:", err);
