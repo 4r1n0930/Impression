@@ -16,8 +16,14 @@ const roomSchema = new mongoose.Schema(
     },
     roomType: {
       type: String,
-      enum: ["interview", "impromptu"],
+      enum: ["interview", "impromptu", "elevator"],
       default: "interview",
+    },
+    elevatorConfig: {
+      pitchCategory: { type: String, default: null },
+      difficulty: { type: String, default: null },
+      speakingDuration: { type: Number, default: null },
+      rounds: { type: Number, default: null },
     },
     password: {
       type: String,

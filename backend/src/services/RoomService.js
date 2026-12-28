@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import Room from "../models/Room.js";
 
 class RoomService {
-  async createRoom({ name, maxInterviewers, password, creator, roomType = "interview" }) {
+  async createRoom({ name, maxInterviewers, password, creator, roomType = "interview", elevatorConfig = null }) {
     const roomName = name && name.trim()
       ? name.trim()
       : `room-${Math.random().toString(36).substring(2, 8)}`;
@@ -15,6 +15,7 @@ class RoomService {
       name: roomName,
       maxInterviewers: maxInterviewers ?? 1,
       roomType,
+      ...(roomType === "elevator" && elevatorConfig ? { elevatorConfig } : {}),
       password: hashedPassword,
       creator,
     });

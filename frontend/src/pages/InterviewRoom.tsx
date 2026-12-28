@@ -15,7 +15,7 @@ import { BACKEND_URL } from "../config";
 import "../style/InterviewRoom.css";
 import { io, type Socket } from "socket.io-client";
 import AudioCapture from "../audio/AudioCapture";
-import { Users, Copy, Sparkles, RefreshCw, Check, X } from "lucide-react";
+import { Users, Copy, Sparkles, RefreshCw, Check, X, Mic, MicOff, Video, VideoOff, Monitor, MessageSquare, PhoneOff } from "lucide-react";
 import GradientMenu, { type ControlItem } from "../components/GradientMenu";
 import {
   IoMicOutline,

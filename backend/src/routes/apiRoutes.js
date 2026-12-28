@@ -11,7 +11,7 @@ const router = express.Router();
 
 router.post("/token", async (req, res) => {
   try {
-    const { roomName, name, password, creator } = req.body;
+    const { roomName, name, password, creator, guestId } = req.body;
 
     let authenticatedUserId = null;
 
@@ -164,6 +164,31 @@ router.post("/token", async (req, res) => {
       )
       : undefined;
 
+    let elevatorToken;
+    let elevatorGuestId;
+    let isHost = false;
+    if (room.roomType === "elevator") {
+      elevatorGuestId = typeof guestId === "string" && /^[a-zA-Z0-9_-]{8,64}$/.test(guestId)
+        ? guestId
+        : randomUUID();
+      isHost = Boolean(
+        authenticatedUserId && String(room.creator._id) === String(authenticatedUserId)
+      );
+      elevatorToken = jwt.sign(
+        {
+          scope: "elevator-room",
+          roomName: room.name,
+          guestId: elevatorGuestId,
+          name,
+          isHost,
+          creatorUserId: String(room.creator._id),
+          userId: authenticatedUserId ? String(authenticatedUserId) : null,
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: "6h" }
+      );
+    }
+
     res.json({
       token,
       socketToken,
@@ -171,6 +196,9 @@ router.post("/token", async (req, res) => {
       participantId: identity,
       livekitUrl,
       practiceToken,
+      elevatorToken,
+      elevatorGuestId,
+      isHost,
     });
   } catch (error) {
     console.error("Video room token error:", error);
