@@ -4,6 +4,8 @@ import axios from "axios";
 import {
   LiveKitRoom,
   ParticipantTile,
+  RoomAudioRenderer,
+  StartAudio,
   useTracks,
   useParticipants,
   useLocalParticipant,
@@ -587,6 +589,11 @@ const Interviewee = () => {
       className="livekit-container"
     >
       <IntervieweeLayout roomName={roomName || ""} name={name} participantId={participantId} />
+      <RoomAudioRenderer />
+      <StartAudio
+        label="Click to enable audio"
+        style={{ position: "fixed", top: "76px", left: "50%", transform: "translateX(-50%)", zIndex: 100 }}
+      />
     </LiveKitRoom>
   );
 };
