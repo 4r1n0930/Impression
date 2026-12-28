@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import topics from "../data/impromptuTopics.js";
 
 const PREP_OPTIONS = [15, 30, 45, 60, 90, 120];
@@ -39,6 +40,7 @@ class ImpromptuRoomService {
 
     const state = {
       phase: "choosing",
+      turnId: randomUUID(),
       speaker,
       topic: { id: topic.id, text: topic.text, category: topic.category, difficulty: topic.difficulty },
       filters: { interests, difficulty },
